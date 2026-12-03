@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>远端文件浏览器</title>
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app">
@@ -19,6 +19,7 @@
     <div class="searchwrap">
       <input id="search" type="search" placeholder="搜索文件名…（回车）" autocomplete="off">
       <button id="searchBtn" title="搜索">🔍</button>
+      <button id="settingsBtn" title="设置">⚙️</button>
     </div>
   </header>
 
@@ -55,8 +56,41 @@
     </aside>
   </div>
 
+  <div id="settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>设置</strong>
+        <button id="settingsClose" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>访问令牌</span>
+          <input id="tokenInput" type="text" spellcheck="false" autocomplete="off">
+          <small>令牌即链接中的 <code>?k=</code> 参数。修改后所有旧链接立即失效，需要用新令牌重新访问。</small>
+        </label>
+        <div class="field">
+          <span>当前访问地址</span>
+          <div class="linkrow">
+            <input id="linkInput" type="text" readonly spellcheck="false">
+            <button id="copyLink">复制</button>
+          </div>
+          <small>把这个地址收藏起来，以后直接打开即可。</small>
+        </div>
+        <div class="field">
+          <span>允许浏览的根目录</span>
+          <div id="rootsList" class="roots"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="settingsCancel" class="btn">取消</button>
+        <button id="tokenSave" class="btn primary">保存令牌</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 </div>
-<script src="/app.js"></script>
+<script>/*__REMOTE_FILE_CONFIG__*/</script>
+<script src="app.js"></script>
 </body>
 </html>

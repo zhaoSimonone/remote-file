@@ -10,6 +10,15 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="${FB_STATE_DIR:-$HOME/.filbrowser}"
 NODE_BIN="${FB_NODE_BIN:-$(command -v node || true)}"
 
+# 读取运行时配置（令牌、端口、基路径等）
+ENV_FILE="$STATE_DIR/env.sh"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
 if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   echo "错误：找不到 node，需要 Node.js 18+" >&2
   exit 1
@@ -48,6 +57,15 @@ EOF
 fi
 
 echo "==> 注册 launchd 服务"
+# 把运行时配置注入 launchd 环境变量
+PLIST_ENV=""
+for key in FB_ROOTS FB_BASE_PATH FB_TOKEN FB_STATE_DIR PORT HOST; do
+  val="${!key:-}"
+  [ -n "$val" ] && PLIST_ENV="$PLIST_ENV    <key>$key</key>
+    <string>$val</string>
+"
+done
+
 cat > "$STATE_DIR/LaunchAgents/com.remote-file.server.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -60,6 +78,9 @@ cat > "$STATE_DIR/LaunchAgents/com.remote-file.server.plist" <<EOF
         <string>$NODE_BIN</string>
         <string>$STATE_DIR/server.js</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+$PLIST_ENV    </dict>
     <key>WorkingDirectory</key>
     <string>$STATE_DIR</string>
     <key>RunAtLoad</key>

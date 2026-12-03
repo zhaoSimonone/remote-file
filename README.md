@@ -43,6 +43,21 @@ curl "http://127.0.0.1:8787/api/list?p=/Users/macbook&k=<TOKEN>"
 | `FB_TOKEN` | 随机生成 | 访问令牌，指定后不再读取 token 文件 |
 | `FB_STATE_DIR` | `~/.filbrowser` | 运行时状态目录（令牌、密钥、日志） |
 | `FB_ROOTS` | `$HOME:/Volumes` | 允许浏览的根目录，冒号分隔 |
+| `FB_BASE_PATH` | 空 | 反代子路径，如 `/remote`。设置后服务端只响应该前缀下的路径 |
+
+## 访问令牌
+
+令牌就是链接里的 `?k=` 参数，默认随机生成并持久化在 `~/.filbrowser/token`（权限 600），
+**服务重启后保持不变**。
+
+可以在页面右上角的 ⚙️ 设置面板中查看和修改：
+
+- 修改后立即写入磁盘并生效，**所有旧链接同时失效**，需要用新令牌重新访问
+- 轮换接口 `POST /api/token` 需携带当前有效令牌（`X-FB-Token` 头），
+  服务端校验长度（≥16 字符）与字符集后才接受
+- 令牌文件是唯一的持久化来源；删除文件后重启会生成新令牌，旧链接随之失效
+
+设置面板同时提供当前访问地址的一键复制，方便收藏。
 
 ## 对外暴露
 
@@ -68,17 +83,46 @@ location / {
 }
 ```
 
+### 挂在已有站点的子路径下
+
+若要挂到已有域名下（如 `https://tools.chatcanvas.online/remote`），
+需要在服务端设置 `FB_BASE_PATH`，并在 Nginx 中把子路径放在 SPA 的 `location /` **之前**：
+
+```nginx
+location = /remote { return 301 /remote/; }
+
+location /remote/ {
+    proxy_pass http://127.0.0.1:18787/remote/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Range $http_range;
+    proxy_set_header If-Range $http_if_range;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+}
+```
+
+> 若目标站点是 SPA（带 `try_files ... /index.html`），`/remote` 必须显式声明，
+> 否则会被 SPA 的前端路由接管。
+
 ## 安装为系统服务（macOS）
 
 ```bash
 ./deploy/install.sh
 ```
 
-脚本会把代码安装到 `$FB_STATE_DIR`、生成配置模板、注册 launchd 开机自启服务。运行时状态（令牌、SSH 私钥、日志）始终留在本地，不进入版本库。
+脚本会把代码安装到 `$FB_STATE_DIR`、生成配置模板、注册 launchd 开机自启服务。
+运行时状态（令牌、SSH 私钥、日志）始终留在本地，不进入版本库。
+
+`install.sh` 会读取 `$FB_STATE_DIR/env.sh`，并把其中的 `FB_ROOTS`、`FB_BASE_PATH`
+等变量写入 launchd 的 `EnvironmentVariables`，保证配置只维护一处。
+
+修改配置后重新执行 `install.sh` 即可生效。
 
 ## 安全边界
 
-- 仅允许 `GET` / `HEAD`，其余方法返回 `405`
+- 文件读取接口仅允许 `GET` / `HEAD`，其余方法返回 `405`
+- 令牌轮换接口 `POST /api/token` 需携带当前有效令牌，并校验长度与字符集
 - 路径必须落在 `FB_ROOTS` 之内，否则 `403`
 - 默认屏蔽：`~/.ssh` `~/.aws` `~/.gnupg` `~/.kube` `~/.docker` `~/.minimax` `~/.config`
   `~/.password-store` `~/Library/Keychains` `~/Library/Application Support/com.apple.TCC`

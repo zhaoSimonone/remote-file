@@ -2,8 +2,10 @@
 (function () {
   'use strict';
 
+  const CFG = window.__RF_CONFIG__ || {};
+  const BASE = CFG.basePath || '';
   const params = new URLSearchParams(location.search);
-  let TOKEN = params.get('k') || sessionStorage.getItem('fbk') || '';
+  let TOKEN = params.get('k') || sessionStorage.getItem('fbk') || CFG.token || '';
   if (TOKEN) sessionStorage.setItem('fbk', TOKEN);
 
   const $ = (s) => document.querySelector(s);
@@ -38,7 +40,7 @@
   }
 
   const api = (path) =>
-    fetch(`/api/list?p=${encodeURIComponent(path)}&k=${encodeURIComponent(TOKEN)}`).then(async (r) => {
+    fetch(`${BASE}/api/list?p=${encodeURIComponent(path)}&k=${encodeURIComponent(TOKEN)}`).then(async (r) => {
       if (r.status === 401) throw new Error('密钥无效');
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || '加载失败');
@@ -46,7 +48,7 @@
     });
 
   const fileUrl = (p, dl) =>
-    `/f?p=${encodeURIComponent(p)}&k=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
+    `${BASE}/f?p=${encodeURIComponent(p)}&k=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
 
   function toast(msg) {
     const t = $('#toast');
@@ -199,7 +201,7 @@
       renderList();
       markActiveQuick(state.path);
       if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
-      history.replaceState(null, '', '?k=' + encodeURIComponent(TOKEN));
+      history.replaceState(null, '', `${BASE}/?k=${encodeURIComponent(TOKEN)}`);
     } catch (err) {
       $('#status').textContent = '打开失败：' + err.message;
     }
@@ -267,7 +269,7 @@
     box.innerHTML = '';
     $('#status').textContent = '搜索中…';
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}&k=${encodeURIComponent(TOKEN)}`);
+      const r = await fetch(`${BASE}/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}&k=${encodeURIComponent(TOKEN)}`);
       const j = await r.json();
       $('#status').textContent = `搜索 "${q}" 命中 ${j.results.length} 项（最多 300 条）`;
       j.results.forEach((e) => {
@@ -287,8 +289,64 @@
     }
   }
 
+  /* ---------- 设置面板 ---------- */
+  function openSettings() {
+    $('#tokenInput').value = TOKEN;
+    $('#linkInput').value = location.origin + BASE + '/?k=' + TOKEN;
+    const roots = $('#rootsList');
+    roots.innerHTML = '';
+    (state.roots || []).forEach((r) => roots.appendChild(el('code', '', r)));
+    $('#settings').classList.remove('hidden');
+    $('#tokenInput').focus();
+    $('#tokenInput').select();
+  }
+  function closeSettings() {
+    $('#settings').classList.add('hidden');
+  }
+
+  async function saveToken() {
+    const next = $('#tokenInput').value.trim();
+    if (next === TOKEN) { toast('令牌未变化'); return; }
+    if (next.length < 16) { toast('令牌至少 16 个字符'); return; }
+    let res, j;
+    try {
+      res = await fetch(`${BASE}/api/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ token: next }),
+      });
+      j = await res.json();
+    } catch (e) {
+      toast('保存失败：' + e.message);
+      return;
+    }
+    if (!res.ok) { toast('保存失败：' + (j.error || res.status)); return; }
+    TOKEN = next;
+    sessionStorage.setItem('fbk', TOKEN);
+    history.replaceState(null, '', `${BASE}/?k=${encodeURIComponent(TOKEN)}`);
+    closeSettings();
+    toast('令牌已更新，旧链接已失效');
+    navigate(state.path || state.home);
+  }
+
   /* ---------- 启动 ---------- */
   $('#pvClose').onclick = closePreview;
+  $('#settingsBtn').onclick = openSettings;
+  $('#settingsClose').onclick = closeSettings;
+  $('#settingsCancel').onclick = closeSettings;
+  $('#tokenSave').onclick = saveToken;
+  $('#copyLink').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($('#linkInput').value);
+      toast('已复制访问地址');
+    } catch (_) {
+      toast('复制失败，请手动选取');
+    }
+  };
+  $('#tokenInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveToken();
+    if (ev.key === 'Escape') closeSettings();
+  });
   $('#refresh').onclick = () => state.path && navigate(state.path);
   $('#copyPath').onclick = async () => {
     try {
@@ -303,7 +361,12 @@
     if (ev.key === 'Enter') doSearch($('#search').value);
     if (ev.key === 'Escape') { $('#search').value = ''; navigate(state.path || state.home); }
   });
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePreview(); });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      if (!$('#settings').classList.contains('hidden')) closeSettings();
+      else closePreview();
+    }
+  });
 
   api(state.home).then((d) => {
     state.roots = d.roots; state.home = d.home;

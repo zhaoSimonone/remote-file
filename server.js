@@ -20,6 +20,16 @@ const PORT = parseInt(process.env.PORT || '8787', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 const STATE_DIR = process.env.FB_STATE_DIR || path.join(os.homedir(), '.filbrowser');
 const TOKEN_FILE = path.join(STATE_DIR, 'token');
+// 反代到子路径时使用，例如 FB_BASE_PATH=/remote
+const BASE_PATH = ('/' + (process.env.FB_BASE_PATH || '').replace(/^\/+|\/+$/g, '')).replace(/\/$/, '') || '';
+
+// 令牌为可变状态：启动时读取，运行期可更新并落盘
+let TOKEN = '';
+
+function writeToken(t) {
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(TOKEN_FILE, t, { mode: 0o600 });
+}
 
 function readOrCreateToken() {
   if (process.env.FB_TOKEN) return process.env.FB_TOKEN;
@@ -29,13 +39,10 @@ function readOrCreateToken() {
     if (t) return t;
   } catch (_) {}
   const t = crypto.randomBytes(18).toString('base64url');
-  try {
-    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(TOKEN_FILE, t, { mode: 0o600 });
-  } catch (_) {}
+  try { writeToken(t); } catch (_) {}
   return t;
 }
-const TOKEN = readOrCreateToken();
+TOKEN = readOrCreateToken();
 
 const HOME = os.homedir();
 const defaultRoots = [HOME, '/Volumes'];
@@ -357,7 +364,21 @@ function serveStatic(res, name, type) {
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
+  // 剥离反代基路径（如 /remote），使其余路由与部署方式无关
+  if (BASE_PATH) {
+    if (urlObj.pathname === BASE_PATH) {
+      urlObj.pathname = '/';
+    } else if (urlObj.pathname.startsWith(BASE_PATH + '/')) {
+      urlObj.pathname = urlObj.pathname.slice(BASE_PATH.length);
+    } else if (urlObj.pathname !== '/') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('not found');
+    }
+  }
+
+  // 只读接口仅允许 GET/HEAD；令牌轮换是唯一的 POST 接口，需已通过鉴权
+  const isTokenEndpoint = urlObj.pathname === '/api/token';
+  if (!isTokenEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('只读服务');
   }
@@ -378,8 +399,55 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/') {
     fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err, buf) => {
       if (err) { res.writeHead(500); return res.end('missing ui'); }
+      let html = buf.toString('utf8');
+      // 把基路径与当前令牌注入页面，供前端构建链接与设置面板使用
+      const cfg = JSON.stringify({ basePath: BASE_PATH, token: TOKEN })
+        .replace(/</g, '\\u003c');
+      html = html.replace('/*__REMOTE_FILE_CONFIG__*/', `window.__RF_CONFIG__=${cfg};`);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(buf);
+      res.end(html);
+    });
+    return;
+  }
+
+  if (urlObj.pathname === '/api/config') {
+    return sendJSON(res, 200, { basePath: BASE_PATH, token: TOKEN, roots: ROOTS, home: HOME });
+  }
+
+  // 轮换令牌：需携带当前有效令牌
+  if (urlObj.pathname === '/api/token') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Allow': 'POST' });
+      return res.end('method not allowed');
+    }
+    let body = '';
+    let tooBig = false;
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > 4096) { tooBig = true; req.destroy(); }
+    });
+    req.on('end', async () => {
+      if (tooBig) return sendJSON(res, 413, { error: '请求体过大' });
+      let next = '';
+      try {
+        const j = JSON.parse(body || '{}');
+        next = String(j.token || '').trim();
+      } catch (_) {
+        return sendJSON(res, 400, { error: 'JSON 格式错误' });
+      }
+      if (next.length < 16) return sendJSON(res, 400, { error: '令牌至少 16 个字符' });
+      if (next.length > 256) return sendJSON(res, 400, { error: '令牌过长' });
+      if (!/^[A-Za-z0-9._~+\/-]+$/.test(next)) {
+        return sendJSON(res, 400, { error: '令牌只能包含字母、数字与 . _ ~ + / -' });
+      }
+      try {
+        writeToken(next);
+      } catch (e) {
+        return sendJSON(res, 500, { error: '写入令牌文件失败：' + e.message });
+      }
+      TOKEN = next;
+      console.log(`[fb] 令牌已轮换`);
+      sendJSON(res, 200, { ok: true, token: next });
     });
     return;
   }
