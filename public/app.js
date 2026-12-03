@@ -16,13 +16,17 @@
     return n;
   };
 
-  const state = { path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set() };
-
-  const ICONS = {
-    dir: '📁', image: '🖼️', video: '🎬', audio: '🎵', pdf: '📕', text: '📄',
-    code: '💻', archive: '🗜️', doc: '📘', file: '📄',
+  const state = {
+    path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(), selectedPath: null,
   };
-  const iconOf = (e) => (e.isDir ? ICONS.dir : ICONS[e.kind] || ICONS.file);
+
+  const kindLabel = (e) => {
+    if (e.isDir) return '文件夹';
+    return {
+      image: '图片', video: '视频', audio: '音频', pdf: 'PDF 文档',
+      text: '文本', code: '代码', archive: '压缩包', doc: '文档', file: '文件',
+    }[e.kind] || '文件';
+  };
 
   function fmtSize(b) {
     if (b == null) return '';
@@ -36,7 +40,17 @@
     if (!ms) return '';
     const d = new Date(ms);
     const p = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const wasYesterday = d.getFullYear() === yesterday.getFullYear() &&
+      d.getMonth() === yesterday.getMonth() && d.getDate() === yesterday.getDate();
+    const clock = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    if (sameDay) return `今天 ${clock}`;
+    if (wasYesterday) return `昨天 ${clock}`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${clock}`;
   }
 
   const api = (path) =>
@@ -90,25 +104,10 @@
   function renderList() {
     const box = $('#listing');
     box.innerHTML = '';
-    const head = el('div', 'row head');
-    head.appendChild(el('div', '', ''));
-    head.appendChild(el('div', 'name', '名称'));
-    head.appendChild(el('div', 'meta size', '大小'));
-    head.appendChild(el('div', 'meta time', '修改时间'));
-    box.appendChild(head);
+    box.appendChild(renderListHead());
 
     state.entries.forEach((e) => {
-      const row = el('div', 'row');
-      row.appendChild(el('span', 'ico', iconOf(e)));
-      const name = el('div', 'name');
-      const label = el('span', 'fname', e.name);
-      label.title = e.path;
-      name.appendChild(label);
-      row.appendChild(name);
-      row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
-      row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
-      row.onclick = () => (e.isDir ? navigate(e.path) : openPreview(e));
-      box.appendChild(row);
+      box.appendChild(renderEntryRow(e));
     });
 
     const dirs = state.entries.filter((e) => e.isDir).length;
@@ -117,13 +116,48 @@
       `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 只读，无法移动或删除`;
   }
 
+  function renderListHead() {
+    const head = el('div', 'row head');
+    head.appendChild(el('div', 'head-label', ''));
+    head.appendChild(el('div', 'head-label', '名称'));
+    head.appendChild(el('div', 'head-label', '修改日期'));
+    head.appendChild(el('div', 'head-label align-right', '大小'));
+    head.appendChild(el('div', 'head-label', '种类'));
+    return head;
+  }
+
+  function renderEntryRow(e) {
+    const row = el('div', 'row');
+    row.dataset.path = e.path;
+    row.classList.toggle('selected', state.selectedPath === e.path);
+    row.appendChild(el('span', `ico ${e.isDir ? 'folder' : e.kind || 'file'}`, ''));
+    const name = el('div', 'name');
+    if (e.isDir) name.appendChild(el('span', 'folder-chevron', '›'));
+    const label = el('span', 'fname', e.name);
+    label.title = e.path;
+    name.appendChild(label);
+    row.appendChild(name);
+    row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
+    row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
+    row.appendChild(el('div', 'file-type', kindLabel(e)));
+    row.onclick = () => {
+      state.selectedPath = e.path;
+      if (e.isDir) navigate(e.path);
+      else openPreview(e);
+      document.querySelectorAll('.row[data-path]').forEach((item) => {
+        item.classList.toggle('selected', item.dataset.path === state.selectedPath);
+      });
+    };
+    return row;
+  }
+
   /* ---------- 目录树 ---------- */
   function treeNode(path, label, depth) {
     const wrap = el('div', 'tree-node');
     const row = el('div', 'tree-row');
     const toggle = el('span', 'tree-toggle', '▶');
     row.appendChild(toggle);
-    row.appendChild(el('span', 'ico', '📁'));
+    row.appendChild(el('span', 'ico folder', ''));
     row.appendChild(el('span', 'tree-label', label));
     row.title = path;
     wrap.appendChild(row);
@@ -162,15 +196,15 @@
     ul.innerHTML = '';
     const home = state.home;
     const items = [
-      ['🏠', '主目录', home],
-      ['🖥️', '桌面', home + '/Desktop'],
-      ['📄', '文稿', home + '/Documents'],
-      ['⬇️', '下载', home + '/Downloads'],
-      ['🖼️', '图片', home + '/Pictures'],
-      ['🎬', '影片', home + '/Movies'],
-      ['🎵', '音乐', home + '/Music'],
+      ['⌂', '主目录', home],
+      ['▣', '桌面', home + '/Desktop'],
+      ['▤', '文稿', home + '/Documents'],
+      ['↓', '下载', home + '/Downloads'],
+      ['◉', '图片', home + '/Pictures'],
+      ['▶', '影片', home + '/Movies'],
+      ['♪', '音乐', home + '/Music'],
     ];
-    state.roots.filter((r) => r !== home).forEach((r) => items.push(['💽', r.replace('/Volumes/', '磁盘: '), r]));
+    state.roots.filter((r) => r !== home).forEach((r) => items.push(['▱', r.replace('/Volumes/', '磁盘: '), r]));
     items.forEach(([ico, label, p]) => {
       const li = el('li');
       li.appendChild(el('span', 'ico', ico));
@@ -194,6 +228,7 @@
       state.path = d.path;
       state.entries = d.entries;
       state.parent = d.parent;
+      state.selectedPath = null;
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
       $('#hostTag').textContent = `只读模式 · 无法移动或删除文件 · ${state.home}`;
@@ -214,6 +249,7 @@
   }
 
   async function openPreview(e) {
+    state.selectedPath = e.path;
     const pv = $('#preview');
     pv.classList.remove('hidden');
     $('#pvTitle').textContent = e.name;
@@ -267,22 +303,14 @@
     if (!q.trim()) return navigate(state.path || state.home);
     const box = $('#listing');
     box.innerHTML = '';
+    box.appendChild(renderListHead());
     $('#status').textContent = '搜索中…';
     try {
       const r = await fetch(`${BASE}/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}&k=${encodeURIComponent(TOKEN)}`);
       const j = await r.json();
       $('#status').textContent = `搜索 "${q}" 命中 ${j.results.length} 项（最多 300 条）`;
       j.results.forEach((e) => {
-        const row = el('div', 'row');
-        row.appendChild(el('span', 'ico', iconOf(e)));
-        const name = el('div', 'name');
-        name.appendChild(el('span', 'fname', e.name));
-        name.title = e.path;
-        row.appendChild(name);
-        row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
-        row.appendChild(el('div', 'meta time', ''));
-        row.onclick = () => (e.isDir ? navigate(e.path) : openPreview(e));
-        box.appendChild(row);
+        box.appendChild(renderEntryRow(e));
       });
     } catch (err) {
       $('#status').textContent = '搜索失败：' + err.message;

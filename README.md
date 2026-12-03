@@ -32,6 +32,76 @@ cat ~/.filbrowser/token
 curl "http://127.0.0.1:8787/api/list?p=/Users/macbook&k=<TOKEN>"
 ```
 
+为避免令牌进入服务日志，启动输出只显示令牌来源；访问链接所需的令牌请通过
+`cat ~/.filbrowser/token` 获取。
+
+## CLI 命令
+
+项目提供零依赖 Node.js CLI，用于在当前命令行查看远端文件目录和文本文件：
+
+```bash
+# 当前项目目录直接运行
+node bin/remote-file.js --help
+
+# 或在项目目录执行 npm link 后使用 remote-file 命令
+npm link
+remote-file --help
+```
+
+配置远端站点和令牌：
+
+```bash
+export REMOTE_FILE_URL="https://remote.example.com/"
+export REMOTE_FILE_TOKEN="<TOKEN>"
+```
+
+常用命令：
+
+```bash
+remote-file ls
+remote-file ls /Users/simon/Documents
+remote-file tree --depth 3 /Users/simon/Documents
+remote-file cat /Users/me/Documents/README.md
+remote-file ls --json
+```
+
+也可以把站点地址中的 `?k=` 令牌直接交给 `--url`。CLI 只有读取接口，不提供上传、删除、移动或修改文件的能力。
+
+## 安装依赖与验证
+
+本项目运行时不需要第三方依赖，只需要 Node.js 18 或更高版本。当前仓库包含 `package.json` 主要用于注册 CLI 和执行检查：
+
+```bash
+node -v
+npm install
+npm run check
+```
+
+由于没有第三方依赖，`npm install` 不会安装额外运行库。验证本地服务：
+
+```bash
+FB_TOKEN="change-this-to-a-token-with-16-or-more-characters" \
+FB_ROOTS="$HOME" \
+node server.js
+```
+
+另开终端后执行：
+
+```bash
+REMOTE_FILE_URL="http://127.0.0.1:8787/" \
+REMOTE_FILE_TOKEN="change-this-to-a-token-with-16-or-more-characters" \
+node bin/remote-file.js ls
+node bin/remote-file.js tree --depth 1
+```
+
+UI 方案稿位于 `designs/index.html`，它是独立的静态页面，不会修改正式页面。可以直接打开该文件，或运行：
+
+```bash
+python3 -m http.server 4173 --directory designs
+```
+
+然后访问 `http://127.0.0.1:4173/`，选择 A、B、C 三个方案查看。
+
 ## 配置
 
 全部通过环境变量配置：

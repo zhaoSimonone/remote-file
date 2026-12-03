@@ -19,6 +19,10 @@ if [ -f "$ENV_FILE" ]; then
   set +a
 fi
 
+# env.sh 使用 FB_PORT 表示本地文件服务端口，Node 服务使用 PORT。
+PORT="${PORT:-${FB_PORT:-8787}}"
+HOST="${HOST:-127.0.0.1}"
+
 if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   echo "错误：找不到 node，需要 Node.js 18+" >&2
   exit 1

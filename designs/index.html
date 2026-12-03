@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>远端文件浏览器 · UI 方案稿</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="design-page">
+    <header class="design-header">
+      <div>
+        <p class="eyebrow">REMOTE FILE / UI STUDY</p>
+        <h1>远端文件浏览器</h1>
+        <p class="intro">三套暖黄色工具型界面方案，先确认信息结构，再进入正式改造。</p>
+      </div>
+      <div class="design-meta">
+        <span class="status-dot"></span>
+        <span>Keeply 色系参考</span>
+      </div>
+    </header>
+
+    <nav class="variant-tabs" aria-label="UI 方案">
+      <button class="variant-tab active" data-variant="a">A · 柔和侧栏</button>
+      <button class="variant-tab" data-variant="b">B · 高密度列表</button>
+      <button class="variant-tab" data-variant="c">C · 文件工作台</button>
+    </nav>
+
+    <section class="variant active" data-panel="a">
+      <div class="variant-copy">
+        <span class="variant-number">01</span>
+        <div>
+          <h2>柔和侧栏</h2>
+          <p>保留现有目录树和预览逻辑，用暖黄色强调导航与当前路径，适合日常浏览和快速定位。</p>
+        </div>
+      </div>
+      <div class="mockup variant-a">
+        <aside class="mock-sidebar">
+          <div class="mock-brand">
+            <span class="brand-mark">rf</span>
+            <span><strong>远端文件</strong><small>只读浏览器</small></span>
+          </div>
+          <div class="mock-section-title">快捷访问</div>
+          <div class="mock-nav active"><span>⌂</span> 主目录</div>
+          <div class="mock-nav"><span>▣</span> 文稿</div>
+          <div class="mock-nav"><span>↓</span> 下载</div>
+          <div class="mock-nav"><span>▤</span> 项目</div>
+          <div class="mock-section-title">目录树</div>
+          <div class="mock-tree"><span>⌄</span> qianxiao</div>
+          <div class="mock-tree nested"><span>⌄</span> Documents</div>
+          <div class="mock-tree nested more"><span>›</span> Projects</div>
+          <div class="mock-tree nested more"><span>›</span> Notes</div>
+          <div class="mock-side-foot"><span class="online"></span>已连接 · 只读</div>
+        </aside>
+        <div class="mock-content">
+          <div class="mock-toolbar">
+            <div class="crumb"><span>主目录</span><b>/</b><strong>Documents</strong></div>
+            <div class="toolbar-actions"><span class="search-box">⌕ 搜索文件</span><span class="icon-button">⟳</span><span class="icon-button">⋯</span></div>
+          </div>
+          <div class="content-heading">
+            <div><p class="kicker">当前目录</p><h3>Documents</h3></div>
+            <span class="count-badge">24 个条目</span>
+          </div>
+          <div class="file-table">
+            <div class="file-row file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
+            <div class="file-row"><span class="file-name"><i class="file-icon folder">⌁</i>项目资料</span><span>—</span><span>今天 10:42</span></div>
+            <div class="file-row selected"><span class="file-name"><i class="file-icon doc">✦</i>产品需求文档.md</span><span>18 KB</span><span>今天 09:18</span></div>
+            <div class="file-row"><span class="file-name"><i class="file-icon sheet">▦</i>进度跟踪.xlsx</span><span>42 KB</span><span>昨天 17:06</span></div>
+            <div class="file-row"><span class="file-name"><i class="file-icon image">◉</i>封面图.png</span><span>1.8 MB</span><span>12 月 01 日</span></div>
+            <div class="file-row"><span class="file-name"><i class="file-icon pdf">▤</i>会议纪要.pdf</span><span>2.4 MB</span><span>11 月 28 日</span></div>
+          </div>
+        </div>
+        <aside class="mock-preview">
+          <div class="preview-title"><span>预览</span><span class="icon-button">×</span></div>
+          <div class="preview-file"><span class="preview-icon doc">✦</span><div><strong>产品需求文档.md</strong><small>18 KB · 今天 09:18</small></div></div>
+          <div class="preview-paper"><span># 产品需求文档</span><span>## 目标</span><em>让远端文件浏览更清晰、更快。</em><span>## 进度</span><div class="fake-line long"></div><div class="fake-line"></div><div class="fake-line short"></div></div>
+          <button class="download-button">↓ 下载文件</button>
+        </aside>
+      </div>
+    </section>
+
+    <section class="variant" data-panel="b">
+      <div class="variant-copy">
+        <span class="variant-number">02</span>
+        <div>
+          <h2>高密度列表</h2>
+          <p>把文件列表作为主角，减少视觉装饰和大面积侧栏，适合大量文件的扫描、比较与搜索。</p>
+        </div>
+      </div>
+      <div class="mockup variant-b">
+        <header class="b-topbar">
+          <div class="mock-brand dark"><span class="brand-mark">rf</span><span><strong>远端文件</strong><small>REMOTE FILE</small></span></div>
+          <div class="b-path"><span>主目录</span><b>/</b><strong>Documents</strong></div>
+          <div class="toolbar-actions"><span class="search-box wide">⌕ 搜索当前目录</span><span class="icon-button">⚙</span><span class="avatar">S</span></div>
+        </header>
+        <div class="b-strip"><span class="strip-label">Documents</span><span class="strip-stat">24 个条目</span><span class="strip-stat">最近访问：刚刚</span><button class="small-action">复制路径</button><button class="small-action">刷新</button></div>
+        <div class="b-body">
+          <div class="b-table">
+            <div class="b-row b-head"><span class="check">□</span><span>名称</span><span>类型</span><span>大小</span><span>修改时间</span></div>
+            <div class="b-row"><span class="check">□</span><span class="file-name"><i class="file-icon folder">⌁</i>项目资料</span><span>文件夹</span><span>—</span><span>今天 10:42</span></div>
+            <div class="b-row highlighted"><span class="check">□</span><span class="file-name"><i class="file-icon doc">✦</i>产品需求文档.md</span><span>Markdown</span><span>18 KB</span><span>今天 09:18</span></div>
+            <div class="b-row"><span class="check">□</span><span class="file-name"><i class="file-icon sheet">▦</i>进度跟踪.xlsx</span><span>Excel</span><span>42 KB</span><span>昨天 17:06</span></div>
+            <div class="b-row"><span class="check">□</span><span class="file-name"><i class="file-icon image">◉</i>封面图.png</span><span>PNG 图片</span><span>1.8 MB</span><span>12 月 01 日</span></div>
+            <div class="b-row"><span class="check">□</span><span class="file-name"><i class="file-icon pdf">▤</i>会议纪要.pdf</span><span>PDF 文档</span><span>2.4 MB</span><span>11 月 28 日</span></div>
+          </div>
+          <aside class="b-inspector"><div class="inspector-label">已选文件</div><div class="inspector-icon doc">✦</div><h3>产品需求文档.md</h3><p>/Users/simon/Documents</p><dl><div><dt>类型</dt><dd>Markdown</dd></div><div><dt>大小</dt><dd>18 KB</dd></div><div><dt>修改</dt><dd>今天 09:18</dd></div></dl><button class="download-button">↓ 下载文件</button></aside>
+        </div>
+        <footer class="b-footer"><span><span class="online"></span>连接正常</span><span>只读模式 · 无法移动或删除文件</span><span>路径白名单已启用</span></footer>
+      </div>
+    </section>
+
+    <section class="variant" data-panel="c">
+      <div class="variant-copy">
+        <span class="variant-number">03</span>
+        <div>
+          <h2>文件工作台</h2>
+          <p>用轻量摘要区展示当前目录状态，下面仍保持文件列表，兼顾概览感和实际操作效率。</p>
+        </div>
+      </div>
+      <div class="mockup variant-c">
+        <aside class="c-rail">
+          <div class="brand-mark large">rf</div>
+          <span class="rail-icon active">⌂</span><span class="rail-icon">▣</span><span class="rail-icon">↓</span><span class="rail-icon">⚙</span>
+          <span class="rail-spacer"></span><span class="rail-icon">?</span>
+        </aside>
+        <div class="c-main">
+          <header class="c-header"><div><p class="kicker">远端工作区</p><h3>Documents</h3></div><div class="toolbar-actions"><span class="search-box wide">⌕ 搜索文件或目录</span><span class="icon-button">⟳</span><span class="avatar">S</span></div></header>
+          <div class="c-summary"><div class="summary-item accent"><span class="summary-icon">▱</span><div><strong>24</strong><small>目录条目</small></div></div><div class="summary-item"><span class="summary-icon">▤</span><div><strong>18</strong><small>文件</small></div></div><div class="summary-item"><span class="summary-icon">◷</span><div><strong>刚刚</strong><small>最近更新</small></div></div><div class="summary-path"><small>当前位置</small><strong>/Users/simon/Documents</strong></div></div>
+          <div class="c-breadcrumb"><span>主目录</span><b>/</b><strong>Documents</strong><span class="crumb-more">…</span></div>
+          <div class="c-table"><div class="c-row c-head"><span>名称</span><span>大小</span><span>修改时间</span><span></span></div><div class="c-row"><span class="file-name"><i class="file-icon folder">⌁</i><strong>项目资料</strong></span><span>—</span><span>今天 10:42</span><span>›</span></div><div class="c-row current"><span class="file-name"><i class="file-icon doc">✦</i><strong>产品需求文档.md</strong></span><span>18 KB</span><span>今天 09:18</span><span>›</span></div><div class="c-row"><span class="file-name"><i class="file-icon sheet">▦</i><strong>进度跟踪.xlsx</strong></span><span>42 KB</span><span>昨天 17:06</span><span>›</span></div><div class="c-row"><span class="file-name"><i class="file-icon image">◉</i><strong>封面图.png</strong></span><span>1.8 MB</span><span>12 月 01 日</span><span>›</span></div></div>
+        </div>
+        <aside class="c-preview"><div class="preview-title"><span>文件详情</span><span class="icon-button">⋯</span></div><div class="c-file-hero"><span class="preview-icon doc">✦</span><h3>产品需求文档.md</h3><small>Markdown 文档</small></div><div class="preview-paper compact"><span># 产品需求文档</span><em>让远端文件浏览更清晰、更快。</em><div class="fake-line long"></div><div class="fake-line"></div><div class="fake-line short"></div></div><button class="download-button">↓ 下载文件</button></aside>
+      </div>
+    </section>
+
+    <footer class="design-footer">
+      <span>当前仅为静态方案稿，不会改变正式页面。</span>
+      <span>请回复：A、B、C，或说明希望组合的部分。</span>
+    </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

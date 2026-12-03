@@ -10,16 +10,19 @@
 <div id="app">
   <header class="topbar">
     <div class="brand">
-      <span class="dot"></span>
+      <span class="brand-mark" aria-hidden="true">rf</span>
       <div>
         <strong>远端文件浏览器</strong>
         <small id="hostTag">只读模式 · 无法移动或删除文件</small>
       </div>
     </div>
     <div class="searchwrap">
-      <input id="search" type="search" placeholder="搜索文件名…（回车）" autocomplete="off">
-      <button id="searchBtn" title="搜索">🔍</button>
-      <button id="settingsBtn" title="设置">⚙️</button>
+      <label class="searchbox">
+        <span class="search-glyph" aria-hidden="true">⌕</span>
+        <input id="search" type="search" placeholder="搜索文件名" autocomplete="off">
+      </label>
+      <button id="searchBtn" class="icon-button" title="搜索" aria-label="搜索">⌕</button>
+      <button id="settingsBtn" class="icon-button" title="设置" aria-label="设置">⚙</button>
     </div>
   </header>
 
@@ -35,8 +38,8 @@
       <div class="crumbrow">
         <div id="crumbs" class="crumbs"></div>
         <div class="crumb-actions">
-          <button id="copyPath" title="复制当前绝对路径">复制路径</button>
-          <button id="refresh" title="刷新">↻</button>
+          <button id="copyPath" class="text-button" title="复制当前绝对路径">复制路径</button>
+          <button id="refresh" class="icon-button" title="刷新" aria-label="刷新">↻</button>
         </div>
       </div>
       <div id="status" class="status"></div>
@@ -45,10 +48,13 @@
 
     <aside id="preview" class="preview hidden">
       <div class="pv-head">
-        <div class="pv-title" id="pvTitle"></div>
+        <div>
+          <span class="pv-kicker">文件预览</span>
+          <div class="pv-title" id="pvTitle"></div>
+        </div>
         <div class="pv-tools">
-          <a id="pvDownload" class="btn" download>下载</a>
-          <button id="pvClose" title="关闭">✕</button>
+          <a id="pvDownload" class="icon-button" title="下载" aria-label="下载" download>↓</a>
+          <button id="pvClose" class="icon-button" title="关闭预览" aria-label="关闭预览">×</button>
         </div>
       </div>
       <div id="pvMeta" class="pv-meta"></div>

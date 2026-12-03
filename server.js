@@ -51,6 +51,7 @@ const ROOTS = (process.env.FB_ROOTS ? process.env.FB_ROOTS.split(':').filter(Boo
   .filter((p) => { try { return fs.existsSync(p); } catch (_) { return false; } });
 
 const BLOCKED = [
+  STATE_DIR,
   path.join(HOME, '.ssh'),
   path.join(HOME, '.aws'),
   path.join(HOME, '.gnupg'),
@@ -107,8 +108,12 @@ function isUnder(child, parent) {
 }
 
 function isBlocked(p) {
-  return BLOCKED.some((b) => isUnder(p, b));
+  return BLOCKED.some((b) => isUnder(p, b)) ||
+    p.split(path.sep).some((part) => /^(?:\.env(?:\..*)?|\.git)$|\.(?:pem|key)$/i.test(part));
 }
+
+const START_DIR = ROOTS.some((r) => isUnder(HOME, r)) && !isBlocked(HOME)
+  ? HOME : ROOTS.find((r) => !isBlocked(r));
 
 /**
  * 解析并校验用户传入的路径：必须落在允许的根目录内，且不在屏蔽目录中。
@@ -119,19 +124,24 @@ async function resolveSafe(input) {
   let p = input;
   if (!path.isAbsolute(p)) p = path.join(HOME, p);
   p = path.resolve(p);
-  if (!ROOTS.some((r) => isUnder(p, r))) return null;
+  if (!ROOTS.some((r) => isUnder(p, r)) || isBlocked(p)) return null;
   // 跟随符号链接后再校验，防止软链逃逸
   let real;
   try {
-    real = await fsp.realpath(p);
+    real = await withTimeout(fsp.realpath(p), 8000, '解析路径');
   } catch (e) {
     if (e.code === 'EPERM' || e.code === 'EACCES') throw Object.assign(new Error('权限受限'), { code: 403 });
-    real = p;
+    if (e.code === 504) throw e;
+    throw Object.assign(new Error('路径不存在或不可读'), { code: 404 });
   }
   if (!ROOTS.some((r) => isUnder(real, r))) return null;
-  if (isBlocked(real) || isBlocked(p)) return null;
-  if (real === path.resolve(TOKEN_FILE)) return null;
-  return p;
+  return isBlocked(real) ? null : real;
+}
+
+async function visibleChild(full, dirent) {
+  if (isBlocked(full)) return false;
+  if (!dirent.isSymbolicLink()) return true;
+  try { return Boolean(await resolveSafe(full)); } catch (_) { return false; }
 }
 
 /** 给文件系统操作加超时，避免单点阻塞拖垮整个服务。 */
@@ -182,10 +192,10 @@ function classify(name) {
   if (['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.mpg', '.mpeg', '.wmv', '.flv', '.ts', '.3gp'].includes(ext)) return 'video';
   if (['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg'].includes(ext)) return 'audio';
   if (ext === '.pdf') return 'pdf';
-  if (MIME[ext] && MIME[ext].startsWith('text/')) return 'text';
   if (['.zip', '.tar', '.gz', '.bz2', '.rar', '.7z', '.dmg', '.pkg', '.app'].includes(ext)) return 'archive';
   if (['.js', '.mjs', '.ts', '.tsx', '.jsx', '.json', '.py', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.swift', '.sql', '.sh', '.css', '.html', '.xml', '.yml', '.yaml', '.toml', '.ini'].includes(ext)) return 'code';
   if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.pages', '.numbers', '.key'].includes(ext)) return 'doc';
+  if (MIME[ext] && MIME[ext].startsWith('text/')) return 'text';
   return 'file';
 }
 
@@ -194,6 +204,7 @@ async function listDir(dir) {
   const entries = [];
   for (const d of dirents) {
     const full = path.join(dir, d.name);
+    if (!await visibleChild(full, d)) continue;
     let isDir = d.isDirectory();
     let size = 0;
     let mtime = null;
@@ -239,9 +250,9 @@ async function handleList(urlObj, res) {
   const raw = urlObj.searchParams.get('p');
   let dir;
   try {
-    dir = await resolveSafe(raw || HOME);
+    dir = await resolveSafe(raw || START_DIR);
   } catch (e) {
-    return sendJSON(res, e.code === 403 ? 403 : 504, { error: e.message });
+    return sendJSON(res, e.code, { error: e.message });
   }
   if (!dir) return sendJSON(res, 403, { error: '路径不在允许范围内' });
   let st;
@@ -259,7 +270,7 @@ async function handleList(urlObj, res) {
     path: dir,
     parent: parentOf(dir),
     roots: ROOTS,
-    home: HOME,
+    home: START_DIR,
     entries,
   });
 }
@@ -268,10 +279,11 @@ async function handleSearch(urlObj, res) {
   const q = (urlObj.searchParams.get('q') || '').trim();
   let root;
   try {
-    root = (await resolveSafe(urlObj.searchParams.get('p') || HOME)) || HOME;
-  } catch (_) {
-    root = HOME;
+    root = await resolveSafe(urlObj.searchParams.get('p') || START_DIR);
+  } catch (e) {
+    return sendJSON(res, e.code, { error: e.message });
   }
+  if (!root) return sendJSON(res, 403, { error: '路径不在允许范围内' });
   if (!q) return sendJSON(res, 200, { results: [] });
   const needle = q.toLowerCase();
   const results = [];
@@ -283,7 +295,7 @@ async function handleSearch(urlObj, res) {
     for (const d of dirents) {
       if (results.length >= MAX) return;
       const full = path.join(dir, d.name);
-      if (isBlocked(full)) continue;
+      if (!await visibleChild(full, d)) continue;
       if (d.name.toLowerCase().includes(needle)) {
         let isDir = d.isDirectory();
         let size = 0;
@@ -319,6 +331,9 @@ async function serveFile(req, res, filePath, urlObj) {
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, max-age=0, must-revalidate',
     'Content-Disposition': disp,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "sandbox; default-src 'none'",
+    'Referrer-Policy': 'no-referrer',
   };
 
   // 读取流若卡在 TCC 授权上，超过 30 秒断开，避免连接悬挂
@@ -362,7 +377,9 @@ function serveStatic(res, name, type) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let urlObj;
+  try { urlObj = new URL(req.url, 'http://localhost'); }
+  catch (_) { return sendJSON(res, 400, { error: '请求地址无效' }); }
 
   // 剥离反代基路径（如 /remote），使其余路由与部署方式无关
   if (BASE_PATH) {
@@ -411,7 +428,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (urlObj.pathname === '/api/config') {
-    return sendJSON(res, 200, { basePath: BASE_PATH, token: TOKEN, roots: ROOTS, home: HOME });
+    return sendJSON(res, 200, { basePath: BASE_PATH, token: TOKEN, roots: ROOTS, home: START_DIR });
   }
 
   // 轮换令牌：需携带当前有效令牌
@@ -460,7 +477,7 @@ const server = http.createServer(async (req, res) => {
     try {
       p = await resolveSafe(urlObj.searchParams.get('p'));
     } catch (e) {
-      res.writeHead(e.code === 403 ? 403 : 504, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(e.code, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(e.message);
     }
     if (!p) { res.writeHead(403); return res.end('forbidden'); }
@@ -472,10 +489,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  const lan = Object.values(os.networkInterfaces()).flat()
-    .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
-  console.log(`[fb] token=${TOKEN}`);
-  console.log(`[fb] local  http://${HOST}:${PORT}/?k=${TOKEN}`);
-  lan.forEach((a) => console.log(`[fb] lan    http://${a}:${PORT}/?k=${TOKEN}`));
+  console.log(`[fb] local  http://${HOST}:${server.address().port}${BASE_PATH}/`);
+  console.log(`[fb] token source: ${process.env.FB_TOKEN ? 'FB_TOKEN' : TOKEN_FILE}`);
   console.log(`[fb] roots  ${ROOTS.join('  ')}`);
 });

@@ -1,0 +1,70 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { spawn, execFile } = require('node:child_process');
+const { once } = require('node:events');
+const readline = require('node:readline');
+const { promisify } = require('node:util');
+
+test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'remote-file-test-')));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, 'shared');
+  const dir = path.join(root, 'Documents');
+  const file = path.join(dir, 'sample.md');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(file, 'sample');
+  await fs.writeFile(path.join(root, '.notes'), '');
+  await fs.writeFile(path.join(root, '.env.local'), 'fixture');
+  const token = 'local-test-credential';
+  const child = spawn(process.execPath, [require.resolve('../server')], {
+    env: { ...process.env, FB_TOKEN: token, PORT: '0', HOST: '127.0.0.1',
+      FB_BASE_PATH: '/remote', FB_ROOTS: root, FB_STATE_DIR: path.join(tmp, 'state') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
+  const lines = readline.createInterface({ input: child.stdout });
+  const [startup] = await once(lines, 'line');
+  const url = startup.match(/http:\/\/127\.0\.0\.1:\d+\/remote\//)[0];
+  const headers = { 'X-FB-Token': token };
+  const cli = (...args) => promisify(execFile)(process.execPath, [require.resolve('../bin/remote-file'), ...args],
+    { env: { ...process.env, REMOTE_FILE_URL: url, REMOTE_FILE_TOKEN: token } }).then((r) => r.stdout);
+
+  await t.test('list starts at the configured root; hidden option is consistent', async () => {
+    const list = JSON.parse(await cli('ls', '--json'));
+    assert.equal(list.path, root);
+    assert.deepEqual(list.entries.map((e) => e.name), ['Documents']);
+    const all = JSON.parse(await cli('ls', '--all', '--json'));
+    assert.deepEqual(all.entries.map((e) => e.name), ['Documents', '.notes']);
+  });
+  await t.test('tree depth is identical in text and JSON', async () => {
+    assert.equal(await cli('tree', '--depth', '0'), `${root}\n`);
+    assert.doesNotMatch(await cli('tree', '--depth', '1'), /sample\.md/);
+    assert.match(await cli('tree', '--depth', '2'), /sample\.md/);
+    const tree = JSON.parse(await cli('tree', '--depth', '2', '--json'));
+    assert.equal(tree.entries[0].entries[0].name, 'sample.md');
+  });
+  await t.test('cat preserves content; byte range is honored', async () => {
+    assert.equal(await cli('cat', file), 'sample');
+    const res = await fetch(`${url}f?p=${encodeURIComponent(file)}`, { headers: { ...headers, Range: 'bytes=1-3' } });
+    assert.equal(res.status, 206);
+    assert.equal(await res.text(), 'amp');
+  });
+  await t.test('auth, private files, and search scope', async () => {
+    assert.equal((await fetch(`${url}api/list`)).status, 401);
+    assert.equal((await fetch(`${url}api/search?q=sample&p=${encodeURIComponent(tmp)}`, { headers })).status, 403);
+    const search = await (await fetch(`${url}api/search?q=sample`, { headers })).json();
+    assert.deepEqual(search.results.map((e) => e.path), [file]);
+    const privateFile = path.join(root, '.env.local');
+    await assert.rejects(cli('cat', privateFile), /HTTP 403/);
+    await assert.rejects(cli('cat', path.join(root, 'missing.md')), /HTTP 404/);
+  });
+  await t.test('explicit URL does not inherit a credential for another endpoint', async () => {
+    await assert.rejects(cli('--url', new URL('/other', url).href, 'ls'), /缺少访问令牌/);
+  });
+});

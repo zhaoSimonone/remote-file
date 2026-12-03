@@ -1,0 +1,18 @@
+{
+  "name": "remote-file",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A read-only, self-hosted web file browser for remote machines.",
+  "bin": {
+    "remote-file": "bin/remote-file.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check bin/remote-file.js && node --check public/app.js && node --check designs/app.js && bash -n deploy/install.sh",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
