@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>远端文件浏览器</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <strong>远端文件浏览器</strong>
+        <small id="hostTag">只读模式 · 无法移动或删除文件</small>
+      </div>
+    </div>
+    <div class="searchwrap">
+      <input id="search" type="search" placeholder="搜索文件名…（回车）" autocomplete="off">
+      <button id="searchBtn" title="搜索">🔍</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <aside class="sidebar">
+      <div class="side-title">快捷访问</div>
+      <ul id="quick" class="quick"></ul>
+      <div class="side-title">目录树</div>
+      <div id="tree" class="tree"></div>
+    </aside>
+
+    <main class="main">
+      <div class="crumbrow">
+        <div id="crumbs" class="crumbs"></div>
+        <div class="crumb-actions">
+          <button id="copyPath" title="复制当前绝对路径">复制路径</button>
+          <button id="refresh" title="刷新">↻</button>
+        </div>
+      </div>
+      <div id="status" class="status"></div>
+      <div id="listing" class="listing"></div>
+    </main>
+
+    <aside id="preview" class="preview hidden">
+      <div class="pv-head">
+        <div class="pv-title" id="pvTitle"></div>
+        <div class="pv-tools">
+          <a id="pvDownload" class="btn" download>下载</a>
+          <button id="pvClose" title="关闭">✕</button>
+        </div>
+      </div>
+      <div id="pvMeta" class="pv-meta"></div>
+      <div id="pvBody" class="pv-body"></div>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

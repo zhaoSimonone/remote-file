@@ -1,0 +1,413 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Read-only Web File Browser
+ * - 只读：仅 GET/HEAD，无移动/删除/写入接口
+ * - 目录树 + 面包屑 + 文件预览（图片/视频/音频/文本/PDF）
+ * - 视频走 HTTP Range，支持拖动进度条
+ * - 令牌鉴权 + 路径白名单 + 敏感目录屏蔽
+ */
+const http = require('http');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const APP_DIR = __dirname;
+const PUBLIC_DIR = path.join(APP_DIR, 'public');
+const PORT = parseInt(process.env.PORT || '8787', 10);
+const HOST = process.env.HOST || '127.0.0.1';
+const STATE_DIR = process.env.FB_STATE_DIR || path.join(os.homedir(), '.filbrowser');
+const TOKEN_FILE = path.join(STATE_DIR, 'token');
+
+function readOrCreateToken() {
+  if (process.env.FB_TOKEN) return process.env.FB_TOKEN;
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    const t = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    if (t) return t;
+  } catch (_) {}
+  const t = crypto.randomBytes(18).toString('base64url');
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(TOKEN_FILE, t, { mode: 0o600 });
+  } catch (_) {}
+  return t;
+}
+const TOKEN = readOrCreateToken();
+
+const HOME = os.homedir();
+const defaultRoots = [HOME, '/Volumes'];
+const ROOTS = (process.env.FB_ROOTS ? process.env.FB_ROOTS.split(':').filter(Boolean) : defaultRoots)
+  .map((p) => path.resolve(p))
+  .filter((p) => { try { return fs.existsSync(p); } catch (_) { return false; } });
+
+const BLOCKED = [
+  path.join(HOME, '.ssh'),
+  path.join(HOME, '.aws'),
+  path.join(HOME, '.gnupg'),
+  path.join(HOME, '.kube'),
+  path.join(HOME, '.docker'),
+  path.join(HOME, '.minimax'),
+  path.join(HOME, '.config'),
+  path.join(HOME, '.password-store'),
+  path.join(HOME, 'Library', 'Keychains'),
+  path.join(HOME, 'Library', 'Application Support', 'com.apple.TCC'),
+  '/etc',
+  '/private/var/db',
+  '/System',
+  '/private/etc',
+].map((p) => path.resolve(p));
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
+  '.yaml': 'text/plain; charset=utf-8', '.yml': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8', '.sh': 'text/plain; charset=utf-8',
+  '.py': 'text/plain; charset=utf-8', '.ts': 'text/plain; charset=utf-8',
+  '.tsx': 'text/plain; charset=utf-8', '.jsx': 'text/plain; charset=utf-8',
+  '.go': 'text/plain; charset=utf-8', '.rs': 'text/plain; charset=utf-8',
+  '.java': 'text/plain; charset=utf-8', '.c': 'text/plain; charset=utf-8',
+  '.h': 'text/plain; charset=utf-8', '.cpp': 'text/plain; charset=utf-8',
+  '.swift': 'text/plain; charset=utf-8', '.sql': 'text/plain; charset=utf-8',
+  '.ini': 'text/plain; charset=utf-8', '.toml': 'text/plain; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.heic': 'image/heic',
+  '.avif': 'image/avif',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime',
+  '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
+  '.mpg': 'video/mpeg', '.mpeg': 'video/mpeg', '.wmv': 'video/x-ms-wmv',
+  '.flv': 'video/x-flv', '.ts': 'video/mp2t', '.3gp': 'video/3gpp',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.wav': 'audio/wav', '.flac': 'audio/flac', '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf', '.zip': 'application/zip', '.tar': 'application/x-tar',
+  '.gz': 'application/gzip', '.bz2': 'application/x-bzip2',
+  '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+const mimeOf = (p) => MIME[path.extname(p).toLowerCase()] || 'application/octet-stream';
+
+function isUnder(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isBlocked(p) {
+  return BLOCKED.some((b) => isUnder(p, b));
+}
+
+/**
+ * 解析并校验用户传入的路径：必须落在允许的根目录内，且不在屏蔽目录中。
+ * 异步实现：macOS TCC 可能在受保护目录上无限期阻塞，同步调用会冻结整个事件循环。
+ */
+async function resolveSafe(input) {
+  if (!input || typeof input !== 'string') return null;
+  let p = input;
+  if (!path.isAbsolute(p)) p = path.join(HOME, p);
+  p = path.resolve(p);
+  if (!ROOTS.some((r) => isUnder(p, r))) return null;
+  // 跟随符号链接后再校验，防止软链逃逸
+  let real;
+  try {
+    real = await fsp.realpath(p);
+  } catch (e) {
+    if (e.code === 'EPERM' || e.code === 'EACCES') throw Object.assign(new Error('权限受限'), { code: 403 });
+    real = p;
+  }
+  if (!ROOTS.some((r) => isUnder(real, r))) return null;
+  if (isBlocked(real) || isBlocked(p)) return null;
+  if (real === path.resolve(TOKEN_FILE)) return null;
+  return p;
+}
+
+/** 给文件系统操作加超时，避免单点阻塞拖垮整个服务。 */
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(label + ' 超时'), { code: 504 })), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function sendJSON(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function tokenOk(req, urlObj) {
+  const q = urlObj.searchParams.get('k');
+  if (q && q.length === TOKEN.length) {
+    try {
+      if (crypto.timingSafeEqual(Buffer.from(q), Buffer.from(TOKEN))) return true;
+    } catch (_) {}
+  }
+  const h = req.headers['x-fb-token'];
+  if (typeof h === 'string' && h.length === TOKEN.length) {
+    try {
+      if (crypto.timingSafeEqual(Buffer.from(h), Buffer.from(TOKEN))) return true;
+    } catch (_) {}
+  }
+  const cookie = req.headers.cookie || '';
+  const m = /fbk=([^;]+)/.exec(cookie);
+  if (m) {
+    try {
+      if (crypto.timingSafeEqual(Buffer.from(decodeURIComponent(m[1])), Buffer.from(TOKEN))) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
+function classify(name) {
+  const ext = path.extname(name).toLowerCase();
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.heic', '.avif'].includes(ext)) return 'image';
+  if (['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.mpg', '.mpeg', '.wmv', '.flv', '.ts', '.3gp'].includes(ext)) return 'video';
+  if (['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg'].includes(ext)) return 'audio';
+  if (ext === '.pdf') return 'pdf';
+  if (MIME[ext] && MIME[ext].startsWith('text/')) return 'text';
+  if (['.zip', '.tar', '.gz', '.bz2', '.rar', '.7z', '.dmg', '.pkg', '.app'].includes(ext)) return 'archive';
+  if (['.js', '.mjs', '.ts', '.tsx', '.jsx', '.json', '.py', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.swift', '.sql', '.sh', '.css', '.html', '.xml', '.yml', '.yaml', '.toml', '.ini'].includes(ext)) return 'code';
+  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.pages', '.numbers', '.key'].includes(ext)) return 'doc';
+  return 'file';
+}
+
+async function listDir(dir) {
+  const dirents = await withTimeout(fsp.readdir(dir, { withFileTypes: true }), 15000, '读取目录');
+  const entries = [];
+  for (const d of dirents) {
+    const full = path.join(dir, d.name);
+    let isDir = d.isDirectory();
+    let size = 0;
+    let mtime = null;
+    try {
+      const st = await withTimeout(fsp.lstat(full), 8000, '读取属性');
+      size = st.size;
+      mtime = st.mtimeMs;
+      if (d.isSymbolicLink()) {
+        try {
+          const rst = await withTimeout(fsp.stat(full), 8000, '读取属性');
+          isDir = rst.isDirectory();
+          size = rst.size;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    entries.push({
+      name: d.name,
+      path: full,
+      isDir,
+      size,
+      mtime,
+      kind: isDir ? 'dir' : classify(d.name),
+      hidden: d.name.startsWith('.'),
+    });
+  }
+  entries.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    const ah = a.hidden, bh = b.hidden;
+    if (ah !== bh) return ah ? 1 : -1;
+    return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+  });
+  return entries;
+}
+
+function parentOf(p) {
+  const par = path.dirname(p);
+  if (!ROOTS.some((r) => isUnder(par, r))) return null;
+  if (isBlocked(par)) return null;
+  return par;
+}
+
+async function handleList(urlObj, res) {
+  const raw = urlObj.searchParams.get('p');
+  let dir;
+  try {
+    dir = await resolveSafe(raw || HOME);
+  } catch (e) {
+    return sendJSON(res, e.code === 403 ? 403 : 504, { error: e.message });
+  }
+  if (!dir) return sendJSON(res, 403, { error: '路径不在允许范围内' });
+  let st;
+  try { st = await withTimeout(fsp.stat(dir), 8000, '读取目录'); } catch (e) {
+    return sendJSON(res, e.code === 504 ? 504 : 404, { error: e.code === 504 ? e.message : '目录不存在或不可读' });
+  }
+  if (!st.isDirectory()) return sendJSON(res, 400, { error: '不是目录' });
+  let entries;
+  try {
+    entries = await listDir(dir);
+  } catch (e) {
+    return sendJSON(res, e.code === 504 ? 504 : 403, { error: e.message || '目录不可读' });
+  }
+  sendJSON(res, 200, {
+    path: dir,
+    parent: parentOf(dir),
+    roots: ROOTS,
+    home: HOME,
+    entries,
+  });
+}
+
+async function handleSearch(urlObj, res) {
+  const q = (urlObj.searchParams.get('q') || '').trim();
+  let root;
+  try {
+    root = (await resolveSafe(urlObj.searchParams.get('p') || HOME)) || HOME;
+  } catch (_) {
+    root = HOME;
+  }
+  if (!q) return sendJSON(res, 200, { results: [] });
+  const needle = q.toLowerCase();
+  const results = [];
+  const MAX = 300;
+  async function walk(dir, depth) {
+    if (results.length >= MAX || depth > 8) return;
+    let dirents;
+    try { dirents = await withTimeout(fsp.readdir(dir, { withFileTypes: true }), 10000, '遍历目录'); } catch (_) { return; }
+    for (const d of dirents) {
+      if (results.length >= MAX) return;
+      const full = path.join(dir, d.name);
+      if (isBlocked(full)) continue;
+      if (d.name.toLowerCase().includes(needle)) {
+        let isDir = d.isDirectory();
+        let size = 0;
+        try { const st = await withTimeout(fsp.stat(full), 5000, '读取属性'); isDir = st.isDirectory(); size = st.size; } catch (_) {}
+        results.push({ name: d.name, path: full, isDir, size, kind: isDir ? 'dir' : classify(d.name) });
+      }
+      if (d.isDirectory()) await walk(full, depth + 1);
+    }
+  }
+  await walk(root, 0);
+  sendJSON(res, 200, { results });
+}
+
+async function serveFile(req, res, filePath, urlObj) {
+  let st;
+  try {
+    st = await withTimeout(fsp.stat(filePath), 10000, '读取文件');
+  } catch (e) {
+    res.writeHead(e.code === 504 ? 504 : 404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end(e.code === 504 ? e.message : '文件不存在或不可读');
+  }
+  if (!st.isFile()) { res.writeHead(400); return res.end('not a file'); }
+  const type = mimeOf(filePath);
+  const download = urlObj.searchParams.get('dl') === '1';
+  const base = path.basename(filePath);
+  const disp = download
+    ? `attachment; filename*=UTF-8''${encodeURIComponent(base)}`
+    : `inline; filename*=UTF-8''${encodeURIComponent(base)}`;
+
+  const range = req.headers.range;
+  const headers = {
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=0, must-revalidate',
+    'Content-Disposition': disp,
+  };
+
+  // 读取流若卡在 TCC 授权上，超过 30 秒断开，避免连接悬挂
+  const stream = (opts) => {
+    const s = fs.createReadStream(filePath, opts);
+    const timer = setTimeout(() => { s.destroy(new Error('读取超时')); }, 30000);
+    s.on('close', () => clearTimeout(timer));
+    s.on('error', () => clearTimeout(timer));
+    return s;
+  };
+
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (m) {
+      let start = m[1] === '' ? null : parseInt(m[1], 10);
+      let end = m[2] === '' ? null : parseInt(m[2], 10);
+      if (start === null) { start = Math.max(0, st.size - (end || 0)); end = st.size - 1; }
+      if (end === null || end >= st.size) end = st.size - 1;
+      if (start > end || start >= st.size) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+      if (req.method === 'HEAD') return res.end();
+      return stream({ start, end }).pipe(res);
+    }
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': st.size });
+  if (req.method === 'HEAD') return res.end();
+  return stream().pipe(res);
+}
+
+function serveStatic(res, name, type) {
+  const p = path.join(PUBLIC_DIR, name);
+  if (!p.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end(); }
+  fs.readFile(p, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Allow': 'GET, HEAD' });
+    return res.end('只读服务');
+  }
+
+  // 静态资源
+  if (urlObj.pathname === '/app.js') return serveStatic(res, 'app.js', 'text/javascript; charset=utf-8');
+  if (urlObj.pathname === '/app.css') return serveStatic(res, 'app.css', 'text/css; charset=utf-8');
+
+  if (!tokenOk(req, urlObj)) {
+    if (urlObj.pathname === '/') {
+      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<meta charset="utf-8"><h3>需要访问密钥</h3><p>请使用带 ?k=密钥 的链接访问。</p>');
+    }
+    return sendJSON(res, 401, { error: '需要访问密钥' });
+  }
+
+  // 首页：下发带密钥的入口
+  if (urlObj.pathname === '/') {
+    fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err, buf) => {
+      if (err) { res.writeHead(500); return res.end('missing ui'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(buf);
+    });
+    return;
+  }
+
+  if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
+  if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);
+
+  if (urlObj.pathname === '/f') {
+    let p;
+    try {
+      p = await resolveSafe(urlObj.searchParams.get('p'));
+    } catch (e) {
+      res.writeHead(e.code === 403 ? 403 : 504, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(e.message);
+    }
+    if (!p) { res.writeHead(403); return res.end('forbidden'); }
+    return serveFile(req, res, p, urlObj);
+  }
+
+  res.writeHead(404);
+  res.end('not found');
+});
+
+server.listen(PORT, HOST, () => {
+  const lan = Object.values(os.networkInterfaces()).flat()
+    .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+  console.log(`[fb] token=${TOKEN}`);
+  console.log(`[fb] local  http://${HOST}:${PORT}/?k=${TOKEN}`);
+  lan.forEach((a) => console.log(`[fb] lan    http://${a}:${PORT}/?k=${TOKEN}`));
+  console.log(`[fb] roots  ${ROOTS.join('  ')}`);
+});

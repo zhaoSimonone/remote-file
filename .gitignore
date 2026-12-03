@@ -1,0 +1,13 @@
+# 依赖
+node_modules/
+
+# 运行时状态（含访问令牌、SSH 私钥、日志），绝不提交
+.env
+.env.local
+*.pem
+*.key
+token
+*.log
+
+# 系统
+.DS_Store

@@ -1,0 +1,315 @@
+/* 远端文件浏览器 - 只读浏览前端 */
+(function () {
+  'use strict';
+
+  const params = new URLSearchParams(location.search);
+  let TOKEN = params.get('k') || sessionStorage.getItem('fbk') || '';
+  if (TOKEN) sessionStorage.setItem('fbk', TOKEN);
+
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+
+  const state = { path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set() };
+
+  const ICONS = {
+    dir: '📁', image: '🖼️', video: '🎬', audio: '🎵', pdf: '📕', text: '📄',
+    code: '💻', archive: '🗜️', doc: '📘', file: '📄',
+  };
+  const iconOf = (e) => (e.isDir ? ICONS.dir : ICONS[e.kind] || ICONS.file);
+
+  function fmtSize(b) {
+    if (b == null) return '';
+    if (b === 0) return '0 B';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+    const v = b / Math.pow(1024, i);
+    return (i === 0 ? v : v.toFixed(v >= 10 ? 0 : 1)) + ' ' + u[i];
+  }
+  function fmtTime(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  const api = (path) =>
+    fetch(`/api/list?p=${encodeURIComponent(path)}&k=${encodeURIComponent(TOKEN)}`).then(async (r) => {
+      if (r.status === 401) throw new Error('密钥无效');
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || '加载失败');
+      return j;
+    });
+
+  const fileUrl = (p, dl) =>
+    `/f?p=${encodeURIComponent(p)}&k=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
+
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    clearTimeout(t._t);
+    t._t = setTimeout(() => t.classList.add('hidden'), 2200);
+  }
+
+  /* ---------- 面包屑 ---------- */
+  function renderCrumbs(p, parent) {
+    const box = $('#crumbs');
+    box.innerHTML = '';
+    const roots = state.roots.length ? state.roots : ['/'];
+    const root = roots.find((r) => p === r || p.startsWith(r + '/')) || roots[0];
+    const mk = (label, target, cls) => {
+      const a = el('a', cls, label);
+      a.onclick = () => navigate(target);
+      return a;
+    };
+    box.appendChild(mk(root, root, ''));
+    const rest = p.slice(root.length).replace(/^\//, '');
+    if (rest) {
+      let acc = root;
+      rest.split('/').forEach((seg, i, arr) => {
+        acc += '/' + seg;
+        box.appendChild(el('span', 'sep', '›'));
+        box.appendChild(mk(seg, acc, i === arr.length - 1 ? 'current' : ''));
+      });
+    }
+    const up = el('a', '', '↑');
+    up.title = '上一级';
+    up.onclick = () => parent && navigate(parent);
+    up.style.marginLeft = '8px';
+    box.appendChild(up);
+  }
+
+  /* ---------- 主列表 ---------- */
+  function renderList() {
+    const box = $('#listing');
+    box.innerHTML = '';
+    const head = el('div', 'row head');
+    head.appendChild(el('div', '', ''));
+    head.appendChild(el('div', 'name', '名称'));
+    head.appendChild(el('div', 'meta size', '大小'));
+    head.appendChild(el('div', 'meta time', '修改时间'));
+    box.appendChild(head);
+
+    state.entries.forEach((e) => {
+      const row = el('div', 'row');
+      row.appendChild(el('span', 'ico', iconOf(e)));
+      const name = el('div', 'name');
+      const label = el('span', 'fname', e.name);
+      label.title = e.path;
+      name.appendChild(label);
+      row.appendChild(name);
+      row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
+      row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
+      row.onclick = () => (e.isDir ? navigate(e.path) : openPreview(e));
+      box.appendChild(row);
+    });
+
+    const dirs = state.entries.filter((e) => e.isDir).length;
+    const files = state.entries.length - dirs;
+    $('#status').textContent =
+      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 只读，无法移动或删除`;
+  }
+
+  /* ---------- 目录树 ---------- */
+  function treeNode(path, label, depth) {
+    const wrap = el('div', 'tree-node');
+    const row = el('div', 'tree-row');
+    const toggle = el('span', 'tree-toggle', '▶');
+    row.appendChild(toggle);
+    row.appendChild(el('span', 'ico', '📁'));
+    row.appendChild(el('span', 'tree-label', label));
+    row.title = path;
+    wrap.appendChild(row);
+
+    const kids = el('div', 'tree-children hidden');
+    wrap.appendChild(kids);
+    let loaded = false;
+
+    toggle.onclick = (ev) => {
+      ev.stopPropagation();
+      if (!loaded) {
+        loaded = true;
+        api(path).then((d) => {
+          const dirs = d.entries.filter((x) => x.isDir);
+          if (!dirs.length) { toggle.style.visibility = 'hidden'; return; }
+          dirs.forEach((x) => kids.appendChild(treeNode(x.path, x.name, depth + 1)));
+        }).catch(() => {});
+      }
+      kids.classList.toggle('hidden');
+      toggle.classList.toggle('open');
+    };
+    row.onclick = () => navigate(path);
+    return wrap;
+  }
+
+  function renderTree() {
+    const box = $('#tree');
+    box.innerHTML = '';
+    state.roots.forEach((r) => {
+      box.appendChild(treeNode(r, r === state.home ? '主目录' : r, 0));
+    });
+  }
+
+  function renderQuick() {
+    const ul = $('#quick');
+    ul.innerHTML = '';
+    const home = state.home;
+    const items = [
+      ['🏠', '主目录', home],
+      ['🖥️', '桌面', home + '/Desktop'],
+      ['📄', '文稿', home + '/Documents'],
+      ['⬇️', '下载', home + '/Downloads'],
+      ['🖼️', '图片', home + '/Pictures'],
+      ['🎬', '影片', home + '/Movies'],
+      ['🎵', '音乐', home + '/Music'],
+    ];
+    state.roots.filter((r) => r !== home).forEach((r) => items.push(['💽', r.replace('/Volumes/', '磁盘: '), r]));
+    items.forEach(([ico, label, p]) => {
+      const li = el('li');
+      li.appendChild(el('span', 'ico', ico));
+      li.appendChild(el('span', '', label));
+      li.onclick = () => navigate(p);
+      li.dataset.path = p;
+      ul.appendChild(li);
+    });
+  }
+
+  function markActiveQuick(p) {
+    document.querySelectorAll('#quick li').forEach((li) => {
+      li.classList.toggle('active', li.dataset.path === p);
+    });
+  }
+
+  /* ---------- 导航 ---------- */
+  async function navigate(p) {
+    try {
+      const d = await api(p);
+      state.path = d.path;
+      state.entries = d.entries;
+      state.parent = d.parent;
+      if (d.roots) state.roots = d.roots;
+      if (d.home) state.home = d.home;
+      $('#hostTag').textContent = `只读模式 · 无法移动或删除文件 · ${state.home}`;
+      renderCrumbs(state.path, state.parent);
+      renderList();
+      markActiveQuick(state.path);
+      if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
+      history.replaceState(null, '', '?k=' + encodeURIComponent(TOKEN));
+    } catch (err) {
+      $('#status').textContent = '打开失败：' + err.message;
+    }
+  }
+
+  /* ---------- 预览 ---------- */
+  function closePreview() {
+    $('#preview').classList.add('hidden');
+    $('#pvBody').innerHTML = '';
+  }
+
+  async function openPreview(e) {
+    const pv = $('#preview');
+    pv.classList.remove('hidden');
+    $('#pvTitle').textContent = e.name;
+    $('#pvMeta').textContent = `${e.path} · ${fmtSize(e.size)} · ${fmtTime(e.mtime)}`;
+    const dl = $('#pvDownload');
+    dl.href = fileUrl(e.path, true);
+    const body = $('#pvBody');
+    body.innerHTML = '';
+
+    const kind = e.kind;
+    if (kind === 'image') {
+      const img = el('img');
+      img.src = fileUrl(e.path);
+      img.alt = e.name;
+      body.appendChild(img);
+    } else if (kind === 'video') {
+      const v = el('video');
+      v.controls = true;
+      v.preload = 'metadata';
+      v.playsInline = true;
+      v.src = fileUrl(e.path);
+      body.appendChild(v);
+      const note = el('div', 'pv-note', '支持拖动进度条（HTTP Range 分段传输）');
+      body.appendChild(note);
+    } else if (kind === 'audio') {
+      const a = el('audio');
+      a.controls = true;
+      a.src = fileUrl(e.path);
+      body.appendChild(a);
+    } else if (kind === 'pdf') {
+      const f = el('iframe');
+      f.src = fileUrl(e.path);
+      body.appendChild(f);
+    } else if (kind === 'text' || kind === 'code') {
+      if (e.size > 512 * 1024) {
+        body.appendChild(el('div', 'pv-empty', '文件较大（' + fmtSize(e.size) + '），仅支持下载查看'));
+      } else {
+        const pre = el('pre', '', '加载中…');
+        body.appendChild(pre);
+        fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
+          pre.textContent = t.length > 200000 ? t.slice(0, 200000) + '\n…（已截断）' : t;
+        }).catch(() => { pre.textContent = '读取失败'; });
+      }
+    } else {
+      body.appendChild(el('div', 'pv-empty', '该类型暂不支持预览，可点击右上角"下载"'));
+    }
+  }
+
+  /* ---------- 搜索 ---------- */
+  async function doSearch(q) {
+    if (!q.trim()) return navigate(state.path || state.home);
+    const box = $('#listing');
+    box.innerHTML = '';
+    $('#status').textContent = '搜索中…';
+    try {
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}&k=${encodeURIComponent(TOKEN)}`);
+      const j = await r.json();
+      $('#status').textContent = `搜索 "${q}" 命中 ${j.results.length} 项（最多 300 条）`;
+      j.results.forEach((e) => {
+        const row = el('div', 'row');
+        row.appendChild(el('span', 'ico', iconOf(e)));
+        const name = el('div', 'name');
+        name.appendChild(el('span', 'fname', e.name));
+        name.title = e.path;
+        row.appendChild(name);
+        row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
+        row.appendChild(el('div', 'meta time', ''));
+        row.onclick = () => (e.isDir ? navigate(e.path) : openPreview(e));
+        box.appendChild(row);
+      });
+    } catch (err) {
+      $('#status').textContent = '搜索失败：' + err.message;
+    }
+  }
+
+  /* ---------- 启动 ---------- */
+  $('#pvClose').onclick = closePreview;
+  $('#refresh').onclick = () => state.path && navigate(state.path);
+  $('#copyPath').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(state.path);
+      toast('已复制：' + state.path);
+    } catch (_) {
+      toast('复制失败，路径：' + state.path);
+    }
+  };
+  $('#searchBtn').onclick = () => doSearch($('#search').value);
+  $('#search').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') doSearch($('#search').value);
+    if (ev.key === 'Escape') { $('#search').value = ''; navigate(state.path || state.home); }
+  });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePreview(); });
+
+  api(state.home).then((d) => {
+    state.roots = d.roots; state.home = d.home;
+    renderQuick(); renderTree();
+    navigate(d.home);
+  }).catch((err) => {
+    document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif">打开失败：${err.message}<br><br>请使用带 ?k=密钥 的链接访问。</div>`;
+  });
+})();
