@@ -83,6 +83,30 @@ location / {
 }
 ```
 
+### 独立子域名（推荐）
+
+独立域名最简单，服务端无需 `FB_BASE_PATH`，Nginx 直接反代到反向隧道端口：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name remote.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/remote.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/remote.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:18787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
 ### 挂在已有站点的子路径下
 
 若要挂到已有域名下（如 `https://tools.chatcanvas.online/remote`），
