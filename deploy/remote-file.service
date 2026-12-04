@@ -1,0 +1,25 @@
+[Unit]
+Description=Remote File Browser
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/remote-file
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=18788
+Environment=FB_ROOTS=/home/ubuntu
+Environment=FB_STATE_DIR=/home/ubuntu/.filbrowser
+EnvironmentFile=/etc/remote-file/remote-file.env
+ExecStart=/usr/bin/node /opt/remote-file/server.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/.filbrowser
+
+[Install]
+WantedBy=multi-user.target
