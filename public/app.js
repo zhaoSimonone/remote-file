@@ -6,6 +6,7 @@
   const BASE = CFG.basePath || '';
   const params = new URLSearchParams(location.search);
   let TOKEN = params.get('k') || sessionStorage.getItem('fbk') || CFG.token || '';
+  const initialPath = params.get('p') || '';
   if (TOKEN) sessionStorage.setItem('fbk', TOKEN);
 
   const $ = (s) => document.querySelector(s);
@@ -63,6 +64,15 @@
 
   const fileUrl = (p, dl) =>
     `${BASE}/f?p=${encodeURIComponent(p)}&k=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
+
+  function accessUrl(path) {
+    const url = new URL(`${BASE || ''}/`, location.origin);
+    const query = new URLSearchParams();
+    if (TOKEN) query.set('k', TOKEN);
+    if (path) query.set('p', path);
+    url.search = query.toString();
+    return url.href;
+  }
 
   function toast(msg) {
     const t = $('#toast');
@@ -271,7 +281,7 @@
       renderList();
       markActiveQuick(state.path);
       if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
-      history.replaceState(null, '', `${BASE}/?k=${encodeURIComponent(TOKEN)}`);
+      history.replaceState(null, '', accessUrl(state.path));
     } catch (err) {
       $('#status').textContent = '打开失败：' + err.message;
     }
@@ -355,7 +365,7 @@
   /* ---------- 设置面板 ---------- */
   function openSettings() {
     $('#tokenInput').value = TOKEN;
-    $('#linkInput').value = location.origin + BASE + '/?k=' + TOKEN;
+    $('#linkInput').value = accessUrl(state.path || initialPath || state.home);
     const roots = $('#rootsList');
     roots.innerHTML = '';
     (state.roots || []).forEach((r) => roots.appendChild(el('code', '', r)));
@@ -386,7 +396,7 @@
     if (!res.ok) { toast('保存失败：' + (j.error || res.status)); return; }
     TOKEN = next;
     sessionStorage.setItem('fbk', TOKEN);
-    history.replaceState(null, '', `${BASE}/?k=${encodeURIComponent(TOKEN)}`);
+    history.replaceState(null, '', accessUrl(state.path || initialPath || state.home));
     closeSettings();
     toast('令牌已更新，旧链接已失效');
     navigate(state.path || state.home);
@@ -422,7 +432,7 @@
   api(state.home).then((d) => {
     state.roots = d.roots; state.home = d.home;
     renderQuick(); renderTree();
-    navigate(d.home);
+    navigate(initialPath || d.home);
   }).catch((err) => {
     document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif">打开失败：${err.message}<br><br>请使用带 ?k=密钥 的链接访问。</div>`;
   });
