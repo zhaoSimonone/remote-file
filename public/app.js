@@ -143,7 +143,7 @@
 
   function renderListHead() {
     const head = el('div', 'row head');
-    head.appendChild(el('div', 'head-label', ''));
+    head.appendChild(el('div', 'head-label', '操作'));
     head.appendChild(el('div', 'head-label', '名称'));
     head.appendChild(el('div', 'head-label', '修改日期'));
     head.appendChild(el('div', 'head-label align-right', '大小'));
@@ -166,7 +166,7 @@
     row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
     row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
     row.appendChild(el('div', 'file-type', kindLabel(e)));
-    const copyButton = el('button', 'row-copy', '⧉');
+    const copyButton = el('button', 'row-copy', '⧉ 复制');
     copyButton.type = 'button';
     copyButton.title = '复制完整路径';
     copyButton.setAttribute('aria-label', `复制 ${e.path}`);
