@@ -13,7 +13,7 @@
 - **视频可拖动**：完整实现 HTTP Range（`206 Partial Content`），进度条可任意跳转
 - **多格式预览**：图片、视频、音频、PDF、文本与代码
 - **路径白名单**：只暴露显式配置的根目录，敏感目录默认屏蔽
-- **令牌鉴权**：`?k=` / `X-FB-Token` / Cookie 三选一，支持随时轮换
+- **令牌鉴权**：`?k=` / `X-FB-Token` / Cookie 三选一，支持令牌别名与随时轮换
 - **开机自启**：macOS launchd 服务，隧道断连自动重连
 
 ## 快速开始
@@ -111,6 +111,7 @@ python3 -m http.server 4173 --directory designs
 | `PORT` | `8787` | 本机监听端口 |
 | `HOST` | `127.0.0.1` | 监听地址，仅本机时保持默认 |
 | `FB_TOKEN` | 随机生成 | 访问令牌，指定后不再读取 token 文件 |
+| `FB_TOKEN_ALIASES` | 空 | 访问令牌别名，多个别名用逗号分隔；别名也可用于 `?k=`、请求头和 Cookie |
 | `FB_STATE_DIR` | `~/.filbrowser` | 运行时状态目录（令牌、密钥、日志） |
 | `FB_ROOTS` | `$HOME:/Volumes` | 允许浏览的根目录，冒号分隔 |
 | `FB_BASE_PATH` | 空 | 反代子路径，如 `/remote`。设置后服务端只响应该前缀下的路径 |
@@ -119,6 +120,9 @@ python3 -m http.server 4173 --directory designs
 
 令牌就是链接里的 `?k=` 参数，默认随机生成并持久化在 `~/.filbrowser/token`（权限 600），
 **服务重启后保持不变**。
+
+可通过 `FB_TOKEN_ALIASES=simon1,another-name` 配置便于记忆的访问别名。别名是额外的访问凭据，
+也应按密码处理；使用别名打开页面时，页面配置不会回显主令牌。
 
 可以在页面右上角的 ⚙️ 设置面板中查看和修改：
 

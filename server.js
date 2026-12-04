@@ -25,6 +25,12 @@ const BASE_PATH = ('/' + (process.env.FB_BASE_PATH || '').replace(/^\/+|\/+$/g, 
 
 // 令牌为可变状态：启动时读取，运行期可更新并落盘
 let TOKEN = '';
+const TOKEN_ALIASES = [...new Set(
+  String(process.env.FB_TOKEN_ALIASES || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => /^[A-Za-z0-9._~+/-]{1,256}$/.test(value)),
+)];
 
 function writeToken(t) {
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -163,27 +169,34 @@ function sendJSON(res, code, obj) {
   res.end(body);
 }
 
-function tokenOk(req, urlObj) {
+function requestCredentials(req, urlObj) {
+  const credentials = [];
   const q = urlObj.searchParams.get('k');
-  if (q && q.length === TOKEN.length) {
-    try {
-      if (crypto.timingSafeEqual(Buffer.from(q), Buffer.from(TOKEN))) return true;
-    } catch (_) {}
-  }
+  if (q) credentials.push(q);
   const h = req.headers['x-fb-token'];
-  if (typeof h === 'string' && h.length === TOKEN.length) {
-    try {
-      if (crypto.timingSafeEqual(Buffer.from(h), Buffer.from(TOKEN))) return true;
-    } catch (_) {}
-  }
+  if (typeof h === 'string' && h) credentials.push(h);
   const cookie = req.headers.cookie || '';
-  const m = /fbk=([^;]+)/.exec(cookie);
+  const m = /(?:^|;\s*)fbk=([^;]+)/.exec(cookie);
   if (m) {
-    try {
-      if (crypto.timingSafeEqual(Buffer.from(decodeURIComponent(m[1])), Buffer.from(TOKEN))) return true;
-    } catch (_) {}
+    try { credentials.push(decodeURIComponent(m[1])); } catch (_) {}
   }
-  return false;
+  return credentials;
+}
+
+function safeTokenEqual(value, expected) {
+  const actual = Buffer.from(value);
+  const target = Buffer.from(expected);
+  return actual.length === target.length && crypto.timingSafeEqual(actual, target);
+}
+
+function tokenOk(req, urlObj) {
+  return requestCredentials(req, urlObj)
+    .some((credential) => [TOKEN, ...TOKEN_ALIASES].some((candidate) => safeTokenEqual(credential, candidate)));
+}
+
+function authorizedCredential(req, urlObj) {
+  return requestCredentials(req, urlObj)
+    .find((credential) => [TOKEN, ...TOKEN_ALIASES].some((candidate) => safeTokenEqual(credential, candidate))) || '';
 }
 
 function classify(name) {
@@ -417,8 +430,8 @@ const server = http.createServer(async (req, res) => {
     fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err, buf) => {
       if (err) { res.writeHead(500); return res.end('missing ui'); }
       let html = buf.toString('utf8');
-      // 把基路径与当前令牌注入页面，供前端构建链接与设置面板使用
-      const cfg = JSON.stringify({ basePath: BASE_PATH, token: TOKEN })
+      // 只把本次请求携带的凭据注入页面，避免别名访问时泄露主令牌。
+      const cfg = JSON.stringify({ basePath: BASE_PATH, token: authorizedCredential(req, urlObj) })
         .replace(/</g, '\\u003c');
       html = html.replace('/*__REMOTE_FILE_CONFIG__*/', `window.__RF_CONFIG__=${cfg};`);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -428,7 +441,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (urlObj.pathname === '/api/config') {
-    return sendJSON(res, 200, { basePath: BASE_PATH, token: TOKEN, roots: ROOTS, home: START_DIR });
+    return sendJSON(res, 200, {
+      basePath: BASE_PATH,
+      token: authorizedCredential(req, urlObj),
+      roots: ROOTS,
+      home: START_DIR,
+    });
   }
 
   // 轮换令牌：需携带当前有效令牌

@@ -23,7 +23,8 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const token = 'local-test-credential';
   const child = spawn(process.execPath, [require.resolve('../server')], {
     env: { ...process.env, FB_TOKEN: token, PORT: '0', HOST: '127.0.0.1',
-      FB_BASE_PATH: '/remote', FB_ROOTS: root, FB_STATE_DIR: path.join(tmp, 'state') },
+      FB_BASE_PATH: '/remote', FB_ROOTS: root, FB_STATE_DIR: path.join(tmp, 'state'),
+      FB_TOKEN_ALIASES: 'simon1' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const exited = once(child, 'exit');
@@ -57,6 +58,17 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   });
   await t.test('auth, private files, and search scope', async () => {
     assert.equal((await fetch(`${url}api/list`)).status, 401);
+    const aliasHeaders = { 'X-FB-Token': 'simon1' };
+    assert.equal((await fetch(`${url}api/list`, { headers: aliasHeaders })).status, 200);
+    assert.equal((await fetch(`${url}api/list?k=wrong-alias`, { headers: aliasHeaders })).status, 200);
+    assert.equal((await fetch(`${url}api/list?k=wrong-alias`)).status, 401);
+    const aliasPage = await (await fetch(`${url}?k=simon1`)).text();
+    assert.match(aliasPage, /"token":"simon1"/);
+    assert.doesNotMatch(aliasPage, new RegExp(token));
+    const aliasConfig = await (await fetch(`${url}api/config`, { headers: aliasHeaders })).json();
+    assert.equal(aliasConfig.token, 'simon1');
+    const canonicalConfig = await (await fetch(`${url}api/config`, { headers })).json();
+    assert.equal(canonicalConfig.token, token);
     assert.equal((await fetch(`${url}api/search?q=sample&p=${encodeURIComponent(tmp)}`, { headers })).status, 403);
     const search = await (await fetch(`${url}api/search?q=sample`, { headers })).json();
     assert.deepEqual(search.results.map((e) => e.path), [file]);

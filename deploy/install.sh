@@ -49,6 +49,7 @@ if [ ! -f "$STATE_DIR/env.sh" ]; then
 # FB_PORT       本机服务端口
 # FB_REMOTE_PORT 服务器端反向转发端口
 # FB_ROOTS      允许浏览的根目录，冒号分隔
+# FB_TOKEN_ALIASES 访问令牌别名，逗号分隔
 FB_SSH_HOST=example.com
 FB_SSH_USER=ubuntu
 FB_KEY=
@@ -63,7 +64,7 @@ fi
 echo "==> 注册 launchd 服务"
 # 把运行时配置注入 launchd 环境变量
 PLIST_ENV=""
-for key in FB_ROOTS FB_BASE_PATH FB_TOKEN FB_STATE_DIR PORT HOST; do
+for key in FB_ROOTS FB_BASE_PATH FB_TOKEN FB_TOKEN_ALIASES FB_STATE_DIR PORT HOST; do
   val="${!key:-}"
   [ -n "$val" ] && PLIST_ENV="$PLIST_ENV    <key>$key</key>
     <string>$val</string>
