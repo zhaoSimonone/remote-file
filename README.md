@@ -29,7 +29,7 @@ node server.js
 ```bash
 cat ~/.filbrowser/token
 # curl 示例
-curl "http://127.0.0.1:8787/api/list?p=/Users/macbook&k=<TOKEN>"
+curl -H "X-FB-Token: $(cat ~/.filbrowser/token)" http://127.0.0.1:8787/api/list
 ```
 
 为避免令牌进入服务日志，启动输出只显示令牌来源；访问链接所需的令牌请通过
@@ -59,9 +59,9 @@ export REMOTE_FILE_TOKEN="<TOKEN>"
 
 ```bash
 remote-file ls
-remote-file ls /Users/simon/Documents
-remote-file tree --depth 3 /Users/simon/Documents
-remote-file cat /Users/me/Documents/README.md
+remote-file ls Documents
+remote-file tree --depth 3 Documents
+remote-file cat Documents/README.md
 remote-file ls --json
 ```
 
@@ -121,12 +121,12 @@ python3 -m http.server 4173 --directory designs
 令牌就是链接里的 `?k=` 参数，默认随机生成并持久化在 `~/.filbrowser/token`（权限 600），
 **服务重启后保持不变**。
 
-可通过 `FB_TOKEN_ALIASES=simon1,another-name` 配置便于记忆的访问别名。别名是额外的访问凭据，
-也应按密码处理；使用别名打开页面时，页面配置不会回显主令牌。
+可通过 `FB_TOKEN_ALIASES` 配置额外的访问凭据，多个值用逗号分隔。知道别名即可访问文件，
+请按密码保管；修改主令牌不会撤销别名。要撤销别名，请从运行时配置中移除并重新安装服务。
 
 可以在页面右上角的 ⚙️ 设置面板中查看和修改：
 
-- 修改后立即写入磁盘并生效，**所有旧链接同时失效**，需要用新令牌重新访问
+- 修改后立即写入磁盘并生效，使用旧主令牌的链接失效
 - 轮换接口 `POST /api/token` 需携带当前有效令牌（`X-FB-Token` 头），
   服务端校验长度（≥16 字符）与字符集后才接受
 - 令牌文件是唯一的持久化来源；删除文件后重启会生成新令牌，旧链接随之失效
@@ -183,7 +183,7 @@ server {
 
 ### 挂在已有站点的子路径下
 
-若要挂到已有域名下（如 `https://tools.chatcanvas.online/remote`），
+若要挂到已有域名下（如 `https://tools.example.com/remote`），
 需要在服务端设置 `FB_BASE_PATH`，并在 Nginx 中把子路径放在 SPA 的 `location /` **之前**：
 
 ```nginx
@@ -216,6 +216,34 @@ location /remote/ {
 等变量写入 launchd 的 `EnvironmentVariables`，保证配置只维护一处。
 
 修改配置后重新执行 `install.sh` 即可生效。
+
+### 将同一访问域名切换到另一台 Mac
+
+假设 HTTPS 站点已按上文反代到服务器的 `127.0.0.1:18787`。旧 Mac 是原先提供文件的机器，新 Mac 是准备接管访问的新机器。切换完成后，浏览器访问同一个地址即可看到新 Mac 的文件。
+
+1. **新 Mac：准备配置。** 确认已安装 Node.js 18+，并有一把可免交互登录中转服务器的 SSH 私钥。创建或编辑 `~/.filbrowser/env.sh`（文件权限 `600`），按实际情况填写。找不到可用私钥时先停止配置，保留旧隧道。私钥、配置和令牌均不要提交 Git。
+
+   ```bash
+   FB_SSH_HOST="relay.example.com"
+   FB_SSH_USER="your-ssh-user"
+   FB_KEY="/absolute/path/to/your/private-key"
+   FB_PORT=8787
+   FB_REMOTE_PORT=18787
+   FB_ROOTS="$HOME/Desktop"
+   FB_TOKEN_ALIASES=""
+   ```
+
+   `FB_KEY` 填私钥的实际路径，不填私钥内容。`FB_ROOTS` 只列需要共享的目录，多个目录用冒号分隔。若需沿用 `?k=` 别名链接，在本机填写原有的保密别名；别名已公开则应换新。留空时使用新 Mac 自己的主令牌。
+
+2. **旧 Mac：释放隧道端口。** 切换同一端口时，在旧 Mac 上执行以下命令。只停止隧道，不影响旧 Mac 的本地文件服务；首次部署没有旧隧道可跳过。
+
+   ```bash
+   launchctl bootout "gui/$(id -u)/com.remote-file.tunnel" 2>/dev/null || true
+   ```
+
+3. **新 Mac：启动并验证。** 在 `remote-file` 仓库根目录运行 `bash deploy/install.sh`。然后从浏览器打开 `https://remote.example.com/?k=<令牌或别名>`（替换域名和凭据），确认能看到一个仅存在于新 Mac 共享目录里的文件。仅能打开首页不代表已切换成功。
+
+   无法访问时，在新 Mac 查看 `~/.filbrowser/server.log` 和 `~/.filbrowser/tunnel.log`。若提示 `remote port forwarding failed`，先确认旧隧道已停止，且 `FB_REMOTE_PORT` 与 Nginx 的上游端口一致。访问期间新 Mac 需保持唤醒并联网。
 
 ## 安全边界
 
