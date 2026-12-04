@@ -72,6 +72,31 @@
     t._t = setTimeout(() => t.classList.add('hidden'), 2200);
   }
 
+  async function copyText(text, successMessage) {
+    if (!text) {
+      toast('当前没有可复制的路径');
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      toast(successMessage || `已复制：${text}`);
+    } catch (_) {
+      toast(`复制失败，路径：${text}`);
+    }
+  }
+
   /* ---------- 面包屑 ---------- */
   function renderCrumbs(p, parent) {
     const box = $('#crumbs');
@@ -123,6 +148,7 @@
     head.appendChild(el('div', 'head-label', '修改日期'));
     head.appendChild(el('div', 'head-label align-right', '大小'));
     head.appendChild(el('div', 'head-label', '种类'));
+    head.appendChild(el('div', 'head-label', ''));
     return head;
   }
 
@@ -140,6 +166,15 @@
     row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
     row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
     row.appendChild(el('div', 'file-type', kindLabel(e)));
+    const copyButton = el('button', 'row-copy', '⧉');
+    copyButton.type = 'button';
+    copyButton.title = '复制完整路径';
+    copyButton.setAttribute('aria-label', `复制 ${e.path}`);
+    copyButton.onclick = (ev) => {
+      ev.stopPropagation();
+      copyText(e.path);
+    };
+    row.appendChild(copyButton);
     row.onclick = () => {
       state.selectedPath = e.path;
       if (e.isDir) navigate(e.path);
@@ -364,26 +399,14 @@
   $('#settingsCancel').onclick = closeSettings;
   $('#tokenSave').onclick = saveToken;
   $('#copyLink').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText($('#linkInput').value);
-      toast('已复制访问地址');
-    } catch (_) {
-      toast('复制失败，请手动选取');
-    }
+    copyText($('#linkInput').value, '已复制访问地址');
   };
   $('#tokenInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') saveToken();
     if (ev.key === 'Escape') closeSettings();
   });
   $('#refresh').onclick = () => state.path && navigate(state.path);
-  $('#copyPath').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(state.path);
-      toast('已复制：' + state.path);
-    } catch (_) {
-      toast('复制失败，路径：' + state.path);
-    }
-  };
+  $('#copyPath').onclick = () => copyText(state.path);
   $('#searchBtn').onclick = () => doSearch($('#search').value);
   $('#search').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') doSearch($('#search').value);
