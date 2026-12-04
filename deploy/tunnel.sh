@@ -24,6 +24,9 @@ while true; do
   echo "[$(date '+%F %T')] 建立隧道 $USER@$HOST (本地 $PORT -> 远端 $REMOTE_PORT)" >> "$LOG"
   ssh -N -T \
     -i "$KEY" \
+    -o ControlMaster=no \
+    -o ControlPath=none \
+    -o IdentityAgent=none \
     -o StrictHostKeyChecking=accept-new \
     -o ExitOnForwardFailure=yes \
     -o ServerAliveInterval=20 \
