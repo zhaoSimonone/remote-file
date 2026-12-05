@@ -261,6 +261,14 @@ button { cursor: pointer; }
   user-select: none;
 }
 .row:hover { background: rgba(255, 255, 255, .82); }
+.row.directory:not(.selected):hover {
+  background: #fff0b8;
+  color: var(--ink);
+}
+.row.directory:not(.selected):hover .meta,
+.row.directory:not(.selected):hover .file-type {
+  color: #78621b;
+}
 .row.selected { background: var(--accent); color: var(--ink); }
 .row.selected .meta, .row.selected .file-type { color: #6e5b1e; }
 .row.head {

@@ -164,7 +164,7 @@
   }
 
   function renderEntryRow(e) {
-    const row = el('div', 'row');
+    const row = el('div', `row${e.isDir ? ' directory' : ''}`);
     row.dataset.path = e.path;
     row.classList.toggle('selected', state.selectedPath === e.path);
     row.appendChild(el('span', `ico ${e.isDir ? 'folder' : e.kind || 'file'}`, ''));
