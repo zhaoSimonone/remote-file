@@ -532,6 +532,8 @@ const server = http.createServer(async (req, res) => {
   // 静态资源
   if (urlObj.pathname === '/app.js') return serveStatic(res, 'app.js', 'text/javascript; charset=utf-8');
   if (urlObj.pathname === '/app.css') return serveStatic(res, 'app.css', 'text/css; charset=utf-8');
+  // 浏览器请求 favicon 时不会携带令牌，需与其他静态资源一样直接放行
+  if (urlObj.pathname === '/favicon.svg') return serveStatic(res, 'favicon.svg', 'image/svg+xml');
 
   if (!tokenOk(req, urlObj)) {
     if (urlObj.pathname === '/') {
