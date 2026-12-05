@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>远端文件浏览器 · Logo 方案</title>
+  <style>
+    :root {
+      --canvas: #fbfaf6;
+      --surface: #fff;
+      --sidebar: #fff9e8;
+      --line: #e9e5d8;
+      --ink: #25261f;
+      --muted: #77786f;
+      --faint: #a5a59b;
+      --accent: #f4c84e;
+      --accent-soft: #fff2bf;
+      --blue: #7d9dc9;
+      --green: #76a67d;
+      --orange: #d08c55;
+      --violet: #9b8bc0;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro SC",
+        "PingFang SC", "Microsoft YaHei", Segoe UI, sans-serif;
+    }
+
+    .page {
+      width: min(1120px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 42px 0 64px;
+    }
+
+    .intro {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 24px;
+    }
+
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 24px; letter-spacing: 0; }
+    .intro p { max-width: 580px; color: var(--muted); }
+    .note {
+      margin-top: 8px;
+      color: var(--faint);
+      font-size: 12px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .option {
+      min-width: 0;
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+
+    .option-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .option h2 { font-size: 14px; }
+    .option p { margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .number {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .stage {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 154px;
+      border: 1px solid #f0eee7;
+      background: #fffdf8;
+    }
+
+    .mark {
+      display: block;
+      width: 92px;
+      height: 92px;
+    }
+
+    .scale {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid #f0eee7;
+    }
+
+    .scale-label {
+      width: 48px;
+      color: var(--faint);
+      font-size: 11px;
+    }
+
+    .sample {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .sample-mark {
+      width: 30px;
+      height: 30px;
+      flex: 0 0 30px;
+    }
+
+    .sample strong {
+      display: block;
+      font-size: 12px;
+      line-height: 1.2;
+    }
+
+    .sample small {
+      display: block;
+      margin-top: 2px;
+      color: var(--faint);
+      font-size: 9px;
+      white-space: nowrap;
+    }
+
+    svg { overflow: visible; }
+    .line { fill: none; stroke: var(--ink); stroke-linecap: round; stroke-linejoin: round; }
+    .fill-ink { fill: var(--ink); }
+    .fill-accent { fill: var(--accent); }
+    .fill-soft { fill: var(--accent-soft); }
+    .fill-blue { fill: var(--blue); }
+    .fill-green { fill: var(--green); }
+    .fill-orange { fill: var(--orange); }
+    .fill-violet { fill: var(--violet); }
+
+    @media (max-width: 780px) {
+      .page { padding-top: 24px; }
+      .intro { display: block; }
+      .intro p { margin-top: 8px; }
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="intro">
+      <div>
+        <h1>远端文件浏览器 · Logo 方案</h1>
+        <p class="note">都按顶部 30 × 30 px 的实际使用场景设计，保持淡黄色界面中的识别度。</p>
+      </div>
+      <p>建议优先看 1、2、4：小尺寸下轮廓最清楚，且能表达“文件 + 远程连接”。</p>
+    </header>
+
+    <section class="grid" aria-label="Logo 方案">
+      <article class="option">
+        <div class="option-head">
+          <div><h2>文件连接</h2><p>文件夹与连接节点</p></div>
+          <span class="number">01</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="文件连接 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-accent"/>
+            <path d="M24 32h17l6 7h21v29H24z" class="line" stroke-width="4"/>
+            <path d="M48 53h15M57 46l7 7-7 7" class="line" stroke-width="4"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-accent"/>
+              <path d="M24 32h17l6 7h21v29H24z" class="line" stroke-width="4"/>
+              <path d="M48 53h15M57 46l7 7-7 7" class="line" stroke-width="4"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+
+      <article class="option">
+        <div class="option-head">
+          <div><h2>远程窗口 · 文件连接底色</h2><p>浏览器窗口与路径</p></div>
+          <span class="number">02</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="远程窗口 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-accent"/>
+            <rect x="21" y="23" width="50" height="45" rx="8" class="line" stroke-width="4"/>
+            <path d="M22 36h48M31 29h.1M38 29h.1M45 29h.1" class="line" stroke-width="4"/>
+            <path d="M32 52h22M32 59h12" class="line" stroke-width="4"/>
+            <circle cx="64" cy="59" r="7" class="fill-blue"/>
+            <path d="M61 59l2 2 4-5" class="line" stroke="#fff" stroke-width="2.5"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-accent"/>
+              <rect x="21" y="23" width="50" height="45" rx="8" class="line" stroke-width="4"/>
+              <path d="M22 36h48M31 29h.1M38 29h.1M45 29h.1" class="line" stroke-width="4"/>
+              <path d="M32 52h22M32 59h12" class="line" stroke-width="4"/>
+              <circle cx="64" cy="59" r="7" class="fill-blue"/>
+              <path d="M61 59l2 2 4-5" class="line" stroke="#fff" stroke-width="2.5"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+
+      <article class="option">
+        <div class="option-head">
+          <div><h2>RF 路径</h2><p>字母缩写与目录路径</p></div>
+          <span class="number">03</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="RF 路径 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-ink"/>
+            <path d="M27 65V27h20c8 0 12 4 12 10s-4 10-12 10H27m18 0 14 18" class="line" stroke="#fff8df" stroke-width="5"/>
+            <path d="M54 27h12M54 46h9M54 65h12" class="line" stroke="var(--accent)" stroke-width="4"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-ink"/>
+              <path d="M27 65V27h20c8 0 12 4 12 10s-4 10-12 10H27m18 0 14 18" class="line" stroke="#fff8df" stroke-width="5"/>
+              <path d="M54 27h12M54 46h9M54 65h12" class="line" stroke="var(--accent)" stroke-width="4"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+
+      <article class="option">
+        <div class="option-head">
+          <div><h2>目录分支</h2><p>层级结构与远程节点</p></div>
+          <span class="number">04</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="目录分支 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-green"/>
+            <path d="M30 28v36M30 42h23M30 59h23" class="line" stroke="#fffdf7" stroke-width="4"/>
+            <circle cx="30" cy="28" r="6" fill="#fffdf7"/>
+            <circle cx="58" cy="42" r="6" fill="var(--accent)"/>
+            <circle cx="58" cy="59" r="6" fill="var(--accent)"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-green"/>
+              <path d="M30 28v36M30 42h23M30 59h23" class="line" stroke="#fffdf7" stroke-width="4"/>
+              <circle cx="30" cy="28" r="6" fill="#fffdf7"/>
+              <circle cx="58" cy="42" r="6" fill="var(--accent)"/>
+              <circle cx="58" cy="59" r="6" fill="var(--accent)"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+
+      <article class="option">
+        <div class="option-head">
+          <div><h2>文档定位</h2><p>文件页与远程定位点</p></div>
+          <span class="number">05</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="文档定位 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-orange"/>
+            <path d="M27 22h26l12 12v36H27z" fill="#fffdf7" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/>
+            <path d="M53 22v14h12M36 48h20M36 57h13" class="line" stroke-width="4"/>
+            <circle cx="63" cy="63" r="8" class="fill-orange" stroke="var(--ink)" stroke-width="3"/>
+            <path d="M63 58v6l4 2" class="line" stroke="#fffdf7" stroke-width="2.5"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-orange"/>
+              <path d="M27 22h26l12 12v36H27z" fill="#fffdf7" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/>
+              <path d="M53 22v14h12M36 48h20M36 57h13" class="line" stroke-width="4"/>
+              <circle cx="63" cy="63" r="8" class="fill-orange" stroke="var(--ink)" stroke-width="3"/>
+              <path d="M63 58v6l4 2" class="line" stroke="#fffdf7" stroke-width="2.5"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+
+      <article class="option">
+        <div class="option-head">
+          <div><h2>同步入口</h2><p>两端连接与访问入口</p></div>
+          <span class="number">06</span>
+        </div>
+        <div class="stage">
+          <svg class="mark" viewBox="0 0 92 92" role="img" aria-label="同步入口 logo">
+            <rect x="5" y="5" width="82" height="82" rx="19" class="fill-violet"/>
+            <path d="M28 38a15 15 0 0 1 25-9l5 5M64 54a15 15 0 0 1-25 9l-5-5" class="line" stroke="#fffdf7" stroke-width="4"/>
+            <path d="M55 27v10H45M37 65V55h10" class="line" stroke="var(--accent)" stroke-width="4"/>
+            <circle cx="31" cy="46" r="5" fill="#fffdf7"/>
+            <circle cx="61" cy="46" r="5" fill="#fffdf7"/>
+          </svg>
+        </div>
+        <div class="scale">
+          <span class="scale-label">页眉</span>
+          <div class="sample">
+            <svg class="sample-mark" viewBox="0 0 92 92" aria-hidden="true">
+              <rect x="5" y="5" width="82" height="82" rx="19" class="fill-violet"/>
+              <path d="M28 38a15 15 0 0 1 25-9l5 5M64 54a15 15 0 0 1-25 9l-5-5" class="line" stroke="#fffdf7" stroke-width="4"/>
+              <path d="M55 27v10H45M37 65V55h10" class="line" stroke="var(--accent)" stroke-width="4"/>
+              <circle cx="31" cy="46" r="5" fill="#fffdf7"/>
+              <circle cx="61" cy="46" r="5" fill="#fffdf7"/>
+            </svg>
+            <span><strong>远端文件浏览器</strong><small>只读模式 · 远端工作区</small></span>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

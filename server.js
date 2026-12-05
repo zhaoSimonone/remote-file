@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Read-only Web File Browser
- * - 只读：仅 GET/HEAD，无移动/删除/写入接口
+ * Web File Browser
+ * - 文件浏览为只读，另提供受保护的同目录重命名接口
  * - 目录树 + 面包屑 + 文件预览（图片/视频/音频/文本/PDF）
  * - 视频走 HTTP Range，支持拖动进度条
  * - 令牌鉴权 + 路径白名单 + 敏感目录屏蔽
@@ -259,6 +259,117 @@ function parentOf(p) {
   return par;
 }
 
+async function readJSONBody(req, maxBytes = 4096) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    let tooBig = false;
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        tooBig = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooBig) {
+        reject(Object.assign(new Error('请求体过大'), { code: 413 }));
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch (_) {
+        reject(Object.assign(new Error('JSON 格式错误'), { code: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleRename(req, res) {
+  let body;
+  try {
+    body = await readJSONBody(req);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+
+  const sourceInput = typeof body.path === 'string' ? body.path : '';
+  const nextName = typeof body.name === 'string' ? body.name : '';
+  if (!sourceInput || !nextName.trim()) {
+    return sendJSON(res, 400, { error: '缺少文件路径或新名称' });
+  }
+  if (nextName !== nextName.trim()) {
+    return sendJSON(res, 400, { error: '名称首尾不能有空格' });
+  }
+  if (nextName === '.' || nextName === '..' || /[\/\\\0]/.test(nextName)) {
+    return sendJSON(res, 400, { error: '新名称只能是当前目录中的单个名称' });
+  }
+  if (nextName.length > 255 || Buffer.byteLength(nextName, 'utf8') > 255) {
+    return sendJSON(res, 400, { error: '名称过长' });
+  }
+
+  const source = path.resolve(sourceInput);
+  if (!ROOTS.some((r) => isUnder(source, r)) || isBlocked(source)) {
+    return sendJSON(res, 403, { error: '路径不在允许范围内' });
+  }
+  const sourceParent = path.dirname(source);
+  let parent;
+  try {
+    parent = await resolveSafe(sourceParent);
+  } catch (e) {
+    return sendJSON(res, e.code, { error: e.message });
+  }
+  if (!parent || parent !== sourceParent) {
+    return sendJSON(res, 403, { error: '父目录不在允许范围内' });
+  }
+
+  let sourceStat;
+  try {
+    sourceStat = await withTimeout(fsp.lstat(source), 8000, '读取属性');
+  } catch (e) {
+    return sendJSON(res, e.code === 504 ? 504 : 404, {
+      error: e.code === 504 ? e.message : '文件或文件夹不存在',
+    });
+  }
+  if (sourceStat.isSymbolicLink()) {
+    return sendJSON(res, 400, { error: '不支持重命名符号链接' });
+  }
+
+  const target = path.join(parent, nextName);
+  if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) {
+    return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+  }
+  try {
+    await withTimeout(fsp.lstat(target), 8000, '检查目标');
+    return sendJSON(res, 409, { error: '同名文件或文件夹已存在' });
+  } catch (e) {
+    if (e.code === 504) return sendJSON(res, 504, { error: e.message });
+    if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查目标路径' });
+  }
+
+  try {
+    await withTimeout(fsp.rename(source, target), 15000, '重命名');
+  } catch (e) {
+    if (e.code === 504) return sendJSON(res, 504, { error: e.message });
+    if (e.code === 'EACCES' || e.code === 'EPERM') {
+      return sendJSON(res, 403, { error: '没有重命名权限' });
+    }
+    if (e.code === 'ENOENT') return sendJSON(res, 404, { error: '文件或文件夹不存在' });
+    return sendJSON(res, 500, { error: '重命名失败：' + e.message });
+  }
+
+  return sendJSON(res, 200, {
+    ok: true,
+    oldPath: source,
+    path: target,
+    name: nextName,
+    isDir: sourceStat.isDirectory(),
+  });
+}
+
 async function handleList(urlObj, res) {
   const raw = urlObj.searchParams.get('p');
   let dir;
@@ -406,11 +517,16 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 只读接口仅允许 GET/HEAD；令牌轮换是唯一的 POST 接口，需已通过鉴权
+  // 文件读取仅允许 GET/HEAD；令牌轮换和重命名是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
-  if (!isTokenEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
+  const isRenameEndpoint = urlObj.pathname === '/api/rename';
+  if (!isTokenEndpoint && !isRenameEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
-    return res.end('只读服务');
+    return res.end('不支持该操作');
+  }
+  if ((isTokenEndpoint || isRenameEndpoint) && req.method !== 'POST') {
+    res.writeHead(405, { 'Allow': 'POST' });
+    return res.end('method not allowed');
   }
 
   // 静态资源
@@ -451,42 +567,30 @@ const server = http.createServer(async (req, res) => {
 
   // 轮换令牌：需携带当前有效令牌
   if (urlObj.pathname === '/api/token') {
-    if (req.method !== 'POST') {
-      res.writeHead(405, { 'Allow': 'POST' });
-      return res.end('method not allowed');
+    let body;
+    try {
+      body = await readJSONBody(req);
+    } catch (e) {
+      return sendJSON(res, e.code || 400, { error: e.message });
     }
-    let body = '';
-    let tooBig = false;
-    req.on('data', (c) => {
-      body += c;
-      if (body.length > 4096) { tooBig = true; req.destroy(); }
-    });
-    req.on('end', async () => {
-      if (tooBig) return sendJSON(res, 413, { error: '请求体过大' });
-      let next = '';
-      try {
-        const j = JSON.parse(body || '{}');
-        next = String(j.token || '').trim();
-      } catch (_) {
-        return sendJSON(res, 400, { error: 'JSON 格式错误' });
-      }
-      if (next.length < 16) return sendJSON(res, 400, { error: '令牌至少 16 个字符' });
-      if (next.length > 256) return sendJSON(res, 400, { error: '令牌过长' });
-      if (!/^[A-Za-z0-9._~+\/-]+$/.test(next)) {
-        return sendJSON(res, 400, { error: '令牌只能包含字母、数字与 . _ ~ + / -' });
-      }
-      try {
-        writeToken(next);
-      } catch (e) {
-        return sendJSON(res, 500, { error: '写入令牌文件失败：' + e.message });
-      }
-      TOKEN = next;
-      console.log(`[fb] 令牌已轮换`);
-      sendJSON(res, 200, { ok: true, token: next });
-    });
-    return;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+    const next = String(body.token || '').trim();
+    if (next.length < 16) return sendJSON(res, 400, { error: '令牌至少 16 个字符' });
+    if (next.length > 256) return sendJSON(res, 400, { error: '令牌过长' });
+    if (!/^[A-Za-z0-9._~+\/-]+$/.test(next)) {
+      return sendJSON(res, 400, { error: '令牌只能包含字母、数字与 . _ ~ + / -' });
+    }
+    try {
+      writeToken(next);
+    } catch (e) {
+      return sendJSON(res, 500, { error: '写入令牌文件失败：' + e.message });
+    }
+    TOKEN = next;
+    console.log(`[fb] 令牌已轮换`);
+    return sendJSON(res, 200, { ok: true, token: next });
   }
 
+  if (urlObj.pathname === '/api/rename') return handleRename(req, res);
   if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
   if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);
 

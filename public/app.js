@@ -1,4 +1,4 @@
-/* 远端文件浏览器 - 只读浏览前端 */
+/* 远端文件浏览器 - 文件浏览与安全重命名 */
 (function () {
   'use strict';
 
@@ -18,7 +18,8 @@
   };
 
   const state = {
-    path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(), selectedPath: null,
+    path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
+    selectedPath: null, renameEntry: null,
   };
 
   const kindLabel = (e) => {
@@ -148,17 +149,17 @@
     const dirs = state.entries.filter((e) => e.isDir).length;
     const files = state.entries.length - dirs;
     $('#status').textContent =
-      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 只读，无法移动或删除`;
+      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 可重命名，无法移动或删除`;
   }
 
   function renderListHead() {
     const head = el('div', 'row head');
-    head.appendChild(el('div', 'head-label', '操作'));
+    head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', '名称'));
     head.appendChild(el('div', 'head-label', '修改日期'));
     head.appendChild(el('div', 'head-label align-right', '大小'));
     head.appendChild(el('div', 'head-label', '种类'));
-    head.appendChild(el('div', 'head-label', ''));
+    head.appendChild(el('div', 'head-label', '操作'));
     return head;
   }
 
@@ -176,6 +177,7 @@
     row.appendChild(el('div', 'meta time', fmtTime(e.mtime)));
     row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
     row.appendChild(el('div', 'file-type', kindLabel(e)));
+    const actions = el('div', 'row-actions');
     const copyButton = el('button', 'row-copy', '⧉ 复制');
     copyButton.type = 'button';
     copyButton.title = '复制完整路径';
@@ -184,7 +186,17 @@
       ev.stopPropagation();
       copyText(e.path);
     };
-    row.appendChild(copyButton);
+    actions.appendChild(copyButton);
+    const renameButton = el('button', 'row-rename', '✎ 重命名');
+    renameButton.type = 'button';
+    renameButton.title = `重命名 ${e.name}`;
+    renameButton.setAttribute('aria-label', `重命名 ${e.name}`);
+    renameButton.onclick = (ev) => {
+      ev.stopPropagation();
+      openRename(e);
+    };
+    actions.appendChild(renameButton);
+    row.appendChild(actions);
     row.onclick = () => {
       state.selectedPath = e.path;
       if (e.isDir) navigate(e.path);
@@ -276,7 +288,7 @@
       state.selectedPath = null;
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
-      $('#hostTag').textContent = `只读模式 · 无法移动或删除文件 · ${state.home}`;
+      $('#hostTag').textContent = `可重命名 · 无法移动或删除文件 · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
       markActiveQuick(state.path);
@@ -285,6 +297,51 @@
     } catch (err) {
       $('#status').textContent = '打开失败：' + err.message;
     }
+  }
+
+  /* ---------- 重命名 ---------- */
+  function openRename(e) {
+    state.renameEntry = e;
+    $('#renameInput').value = e.name;
+    $('#renameMeta').textContent = `${e.isDir ? '文件夹' : kindLabel(e)} · 仅修改当前目录中的名称，不会移动文件。`;
+    $('#renameModal').classList.remove('hidden');
+    $('#renameInput').focus();
+    $('#renameInput').select();
+  }
+
+  function closeRename() {
+    state.renameEntry = null;
+    $('#renameModal').classList.add('hidden');
+  }
+
+  async function saveRename() {
+    const entry = state.renameEntry;
+    const name = $('#renameInput').value;
+    if (!entry) return;
+    if (!name.trim()) {
+      toast('名称不能为空');
+      return;
+    }
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ path: entry.path, name }),
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('重命名失败：' + e.message);
+      return;
+    }
+    if (!res.ok) {
+      toast('重命名失败：' + (body.error || res.status));
+      return;
+    }
+    closeRename();
+    toast(`已重命名为：${name}`);
+    navigate(state.path || state.home);
   }
 
   /* ---------- 预览 ---------- */
@@ -408,12 +465,19 @@
   $('#settingsClose').onclick = closeSettings;
   $('#settingsCancel').onclick = closeSettings;
   $('#tokenSave').onclick = saveToken;
+  $('#renameClose').onclick = closeRename;
+  $('#renameCancel').onclick = closeRename;
+  $('#renameSave').onclick = saveRename;
   $('#copyLink').onclick = async () => {
     copyText($('#linkInput').value, '已复制访问地址');
   };
   $('#tokenInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') saveToken();
     if (ev.key === 'Escape') closeSettings();
+  });
+  $('#renameInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveRename();
+    if (ev.key === 'Escape') closeRename();
   });
   $('#refresh').onclick = () => state.path && navigate(state.path);
   $('#copyPath').onclick = () => copyText(state.path);
@@ -425,6 +489,7 @@
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       if (!$('#settings').classList.contains('hidden')) closeSettings();
+      else if (!$('#renameModal').classList.contains('hidden')) closeRename();
       else closePreview();
     }
   });

@@ -10,10 +10,19 @@
 <div id="app">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">rf</span>
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 92 92" focusable="false">
+          <rect x="5" y="5" width="82" height="82" rx="19" fill="var(--accent)"/>
+          <rect x="21" y="23" width="50" height="45" rx="8" fill="none" stroke="currentColor" stroke-width="4"/>
+          <path d="M22 36h48M31 29h.1M38 29h.1M45 29h.1" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+          <path d="M32 52h22M32 59h12" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="64" cy="59" r="7" fill="var(--blue)"/>
+          <path d="M61 59l2 2 4-5" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
       <div>
         <strong>远端文件浏览器</strong>
-        <small id="hostTag">只读模式 · 无法移动或删除文件</small>
+        <small id="hostTag">可重命名 · 无法移动或删除文件</small>
       </div>
     </div>
     <div class="searchwrap">
@@ -90,6 +99,26 @@
       <div class="modal-foot">
         <button id="settingsCancel" class="btn">取消</button>
         <button id="tokenSave" class="btn primary">保存令牌</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="renameModal" class="modal hidden">
+    <div class="modal-card rename-card">
+      <div class="modal-head">
+        <strong>重命名</strong>
+        <button id="renameClose" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>新名称</span>
+          <input id="renameInput" type="text" maxlength="255" autocomplete="off">
+          <small id="renameMeta">仅修改当前目录中的名称，不会移动文件。</small>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button id="renameCancel" class="btn">取消</button>
+        <button id="renameSave" class="btn primary">确认重命名</button>
       </div>
     </div>
   </div>

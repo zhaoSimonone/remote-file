@@ -1,14 +1,14 @@
 # remote-file
 
-> A read-only, self-hosted web file browser for remote machines.
-> 零依赖 Node 服务，通过 SSH 反向隧道暴露到公网，像浏览本地文件夹一样浏览远端机器的文件。
+> A self-hosted web file browser for remote machines.
+> 零依赖 Node 服务，通过 SSH 反向隧道暴露到公网，像浏览本地文件夹一样浏览并安全重命名远端文件。
 
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
 [![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
 ## 特性
 
-- **只读**：服务端仅实现 `GET` / `HEAD`，没有任何写入、移动、删除接口
+- **受限写入**：文件读取保持只读，仅允许在当前目录内重命名文件或文件夹，不支持移动、覆盖、删除
 - **零依赖**：只用 Node.js 标准库，`git clone` 后直接 `node server.js` 即可运行
 - **视频可拖动**：完整实现 HTTP Range（`206 Partial Content`），进度条可任意跳转
 - **多格式预览**：图片、视频、音频、PDF、文本与代码
@@ -65,7 +65,7 @@ remote-file cat Documents/README.md
 remote-file ls --json
 ```
 
-也可以把站点地址中的 `?k=` 令牌直接交给 `--url`。CLI 只有读取接口，不提供上传、删除、移动或修改文件的能力。
+也可以把站点地址中的 `?k=` 令牌直接交给 `--url`。CLI 只有读取接口，不提供上传、删除、移动或重命名文件的能力；网页端可在当前目录内重命名。
 
 ## 安装依赖与验证
 
@@ -271,7 +271,8 @@ location /remote/ {
 
 ## 安全边界
 
-- 文件读取接口仅允许 `GET` / `HEAD`，其余方法返回 `405`
+- 文件读取接口仅允许 `GET` / `HEAD`，重命名接口仅接受已鉴权的 `POST`
+- 重命名只接受当前目录内的单个名称，禁止路径分隔符、符号链接、敏感路径和已有目标
 - 令牌轮换接口 `POST /api/token` 需携带当前有效令牌，并校验长度与字符集
 - 路径必须落在 `FB_ROOTS` 之内，否则 `403`
 - 默认屏蔽：`~/.ssh` `~/.aws` `~/.gnupg` `~/.kube` `~/.docker` `~/.minimax` `~/.config`
@@ -292,7 +293,7 @@ location /remote/ {
 ## 目录结构
 
 ```
-server.js          只读文件服务（零依赖）
+server.js          文件服务（零依赖，读取与受限重命名）
 public/            前端界面
 deploy/install.sh  安装脚本，注册 launchd 服务
 deploy/tunnel.sh   SSH 反向隧道保活脚本

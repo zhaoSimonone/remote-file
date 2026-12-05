@@ -16,8 +16,12 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const root = path.join(tmp, 'shared');
   const dir = path.join(root, 'Documents');
   const file = path.join(dir, 'sample.md');
+  const renameDir = path.join(root, 'Rename Me');
+  const renameFile = path.join(dir, 'rename-me.txt');
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, 'sample');
+  await fs.mkdir(renameDir);
+  await fs.writeFile(renameFile, 'rename me');
   await fs.writeFile(path.join(root, '.notes'), '');
   await fs.writeFile(path.join(root, '.env.local'), 'fixture');
   const token = 'local-test-credential';
@@ -39,16 +43,18 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   await t.test('list starts at the configured root; hidden option is consistent', async () => {
     const list = JSON.parse(await cli('ls', '--json'));
     assert.equal(list.path, root);
-    assert.deepEqual(list.entries.map((e) => e.name), ['Documents']);
+    assert.deepEqual(list.entries.map((e) => e.name), ['Documents', 'Rename Me']);
     const all = JSON.parse(await cli('ls', '--all', '--json'));
-    assert.deepEqual(all.entries.map((e) => e.name), ['Documents', '.notes']);
+    assert.deepEqual(all.entries.map((e) => e.name), ['Documents', 'Rename Me', '.notes']);
   });
   await t.test('tree depth is identical in text and JSON', async () => {
     assert.equal(await cli('tree', '--depth', '0'), `${root}\n`);
     assert.doesNotMatch(await cli('tree', '--depth', '1'), /sample\.md/);
     assert.match(await cli('tree', '--depth', '2'), /sample\.md/);
     const tree = JSON.parse(await cli('tree', '--depth', '2', '--json'));
-    assert.equal(tree.entries[0].entries[0].name, 'sample.md');
+    const documents = tree.entries.find((entry) => entry.name === 'Documents');
+    assert.ok(documents);
+    assert.ok(documents.entries.some((entry) => entry.name === 'sample.md'));
   });
   await t.test('cat preserves content; byte range is honored', async () => {
     assert.equal(await cli('cat', file), 'sample');
@@ -78,5 +84,46 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   });
   await t.test('explicit URL does not inherit a credential for another endpoint', async () => {
     await assert.rejects(cli('--url', new URL('/other', url).href, 'ls'), /缺少访问令牌/);
+  });
+  await t.test('rename requires auth and stays inside the current directory', async () => {
+    const rename = (body, options = {}) => fetch(`${url}api/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+
+    assert.equal((await rename({ path: renameFile, name: 'renamed.txt' })).status, 401);
+
+    const renamedFile = path.join(dir, 'renamed.txt');
+    let res = await rename({ path: renameFile, name: 'renamed.txt' }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      oldPath: renameFile,
+      path: renamedFile,
+      name: 'renamed.txt',
+      isDir: false,
+    });
+    assert.equal(await fs.readFile(renamedFile, 'utf8'), 'rename me');
+
+    res = await rename({ path: renameDir, name: 'Renamed Folder' }, { headers });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).isDir, true);
+    await fs.access(path.join(root, 'Renamed Folder'));
+    await assert.rejects(fs.stat(renameDir), { code: 'ENOENT' });
+
+    res = await rename({ path: renamedFile, name: 'Documents/escape.txt' }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /单个名称/);
+
+    res = await rename({ path: renamedFile, name: 'sample.md' }, { headers });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /同名/);
+
+    res = await rename({ path: path.join(root, 'outside.txt'), name: 'outside-2.txt' }, { headers });
+    assert.equal(res.status, 404);
+
+    res = await rename({ path: root, name: 'renamed-root' }, { headers });
+    assert.equal(res.status, 403);
   });
 });
