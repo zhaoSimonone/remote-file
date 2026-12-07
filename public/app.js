@@ -332,6 +332,8 @@
       state.entries = d.entries;
       state.parent = d.parent;
       state.selectedPath = null;
+      // 切换目录时清空勾选，避免在别的目录里移动上一目录的文件
+      state.selectedEntries.clear();
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
       $('#hostTag').textContent = `可重命名、创建文件夹和移动文件 · 无法删除文件 · ${state.home}`;

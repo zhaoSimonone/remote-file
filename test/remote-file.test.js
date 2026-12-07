@@ -388,8 +388,11 @@ test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) =
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
   const home = path.join(tmp, 'home');
   const keychains = path.join(home, 'Library', 'Keychains');
+  const tcc = path.join(home, 'Library', 'Application Support', 'com.apple.TCC');
   await fs.mkdir(keychains, { recursive: true });
   await fs.writeFile(path.join(keychains, 'login.keychain-db'), 'KEYCHAIN-SECRET');
+  await fs.mkdir(tcc, { recursive: true });
+  await fs.writeFile(path.join(tcc, 'TCC.db'), 'TCC-SECRET');
   await fs.mkdir(path.join(home, '.ssh'), { recursive: true });
   await fs.writeFile(path.join(home, '.ssh', 'id_rsa'), 'SSH-SECRET');
   const token = 'blocklist-test-credential';
@@ -442,5 +445,49 @@ test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) =
     await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
     await fs.access(path.join(home, '.ssh', 'id_rsa'));
     assert.deepEqual((await fs.readdir(home)).sort(), ['.ssh', 'Library']);
+  });
+
+  await t.test('moving a directory cannot expose blocked directories', async () => {
+    // 把含有屏蔽子目录的目录整体搬到别处，会让受保护内容换个路径继续可读，
+    // 与改名的屏蔽名单绕过是同一类问题
+    const documents = path.join(home, 'Documents');
+    await fs.mkdir(documents, { recursive: true });
+    const move = (body) => fetch(`${url}api/move`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+
+    let res = await move({ paths: [path.join(home, 'Library')], destination: documents });
+    assert.equal(res.status, 403, '含有屏蔽子目录的目录不得被搬走');
+    await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
+
+    res = await move({
+      paths: [path.join(home, 'Library', 'Application Support')],
+      destination: documents,
+    });
+    assert.equal(res.status, 403, '含有 TCC 数据库的目录不得被搬走');
+
+    // 屏蔽目录本身也不可搬走
+    res = await move({
+      paths: [path.join(home, 'Library', 'Keychains')],
+      destination: documents,
+    });
+    assert.equal(res.status, 403);
+
+    // 搬走之后，钥匙串与 TCC 内容仍然不能通过接口读出
+    for (const secretPath of [
+      path.join(documents, 'Library', 'Keychains', 'login.keychain-db'),
+      path.join(documents, 'Library', 'Application Support', 'com.apple.TCC', 'TCC.db'),
+    ]) {
+      const download = await fetch(`${url}f?p=${encodeURIComponent(secretPath)}`, { headers });
+      assert.notEqual(download.status, 200, secretPath);
+      assert.doesNotMatch(await download.text(), /SECRET/);
+    }
+
+    // 普通文件搬进 Library 不应被误伤
+    const plain = path.join(documents, 'report.txt');
+    await fs.writeFile(plain, 'plain');
+    res = await move({ paths: [plain], destination: path.join(home, 'Library') });
+    assert.equal(res.status, 200, '普通文件应能移入 Library');
+    assert.equal(await fs.readFile(path.join(home, 'Library', 'report.txt'), 'utf8'), 'plain');
   });
 });

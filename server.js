@@ -436,6 +436,11 @@ async function handleMkdir(urlObj, res) {
 }
 
 async function handleMove(req, res) {
+  // 与 /api/rename、/api/token 保持一致：只接受 application/json，
+  // 挡住跨站"简单请求"形态的 CSRF
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
   let body;
   try {
     body = await readJSONBody(req, 16 * 1024);
@@ -480,6 +485,15 @@ async function handleMove(req, res) {
   if (sources.some(({ path: source }) => ROOTS.includes(source))) {
     return sendJSON(res, 403, { error: '不能移动允许的根目录' });
   }
+  // 整体搬走含有屏蔽子目录的目录，会让受保护内容换一个绝对路径继续暴露：
+  // 把 ~/Library 搬到 ~/Documents 后，原先被屏蔽的 ~/Library/Keychains
+  // 就变成了 ~/Documents/Library/Keychains，可以被直接读出。
+  // 这与改名的屏蔽名单绕过是同一类问题，移动接口必须沿用同一把尺子。
+  for (const { path: source } of sources) {
+    if (containsBlocked(source)) {
+      return sendJSON(res, 403, { error: '该目录包含受保护内容，不支持移动' });
+    }
+  }
   for (let i = 0; i < sources.length; i += 1) {
     for (let j = i + 1; j < sources.length; j += 1) {
       if (sources[i].stat.isDirectory() && isUnder(sources[j].path, sources[i].path)) {
@@ -498,7 +512,9 @@ async function handleMove(req, res) {
       return sendJSON(res, 400, { error: '不能把文件夹移动到自身或其子目录中' });
     }
     const target = path.join(destination.path, path.basename(source.path));
-    if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) {
+    // 落点本身不能是屏蔽路径，也不能是屏蔽目录的祖先目录，
+    // 否则搬过去之后受保护内容就换了个位置继续暴露
+    if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target) || containsBlocked(target)) {
       return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
     }
     if (targets.has(target)) {
@@ -512,16 +528,42 @@ async function handleMove(req, res) {
       if (e.code === 504) return sendJSON(res, 504, { error: e.message });
       if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查移动目标' });
     }
-    moves.push({ source: source.path, target });
+    moves.push({ source: source.path, target, isDir: source.stat.isDirectory() });
   }
 
   const moved = [];
   try {
     for (const item of moves) {
-      await withTimeout(fsp.rename(item.source, item.target), 15000, '移动');
-      moved.push(item);
+      if (item.isDir) {
+        await withTimeout(fsp.rename(item.source, item.target), 15000, '移动');
+      } else {
+        // 先用 link 独占创建目标（目标已存在会 EEXIST），再删除源。
+        // 直接 rename 会静默覆盖同名文件，与"不覆盖同名目标"的约定不符
+        let linked = false;
+        try {
+          await withTimeout(fsp.link(item.source, item.target), 15000, '移动');
+          linked = true;
+        } catch (err) {
+          // 文件系统不支持硬链接时退回 rename
+          if (!['EPERM', 'EXDEV', 'ENOTSUP', 'EMLINK'].includes(err.code)) throw err;
+        }
+        if (linked) {
+          try {
+            await withTimeout(fsp.unlink(item.source), 15000, '移动');
+          } catch (err) {
+            await fsp.unlink(item.target).catch(() => {});  // 回滚，避免留下两份
+            throw err;
+          }
+        } else {
+          await withTimeout(fsp.rename(item.source, item.target), 15000, '移动');
+        }
+      }
+      moved.push({ source: item.source, target: item.target });
     }
   } catch (e) {
+    if (e.code === 'EEXIST' || e.code === 'ENOTEMPTY') {
+      return sendJSON(res, 409, { error: '目标位置已存在同名文件或文件夹', moved });
+    }
     return sendJSON(res, e.code === 504 ? 504 : 500, {
       error: e.code === 504 ? e.message : '移动失败：' + e.message,
       moved,
