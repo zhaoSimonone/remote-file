@@ -592,6 +592,32 @@
   }
 
   /* ---------- 预览 ---------- */
+  /* 预览宽度可拖拽调整并记住；展开模式下预览占满整屏 */
+  const PV_WIDTH_KEY = 'rf-preview-width';
+  const PV_MIN = 320;
+  const pvMaxWidth = () => Math.max(PV_MIN, window.innerWidth - 420);
+
+  function setPreviewWidth(px, persist) {
+    const width = Math.min(Math.max(Math.round(px), PV_MIN), pvMaxWidth());
+    document.documentElement.style.setProperty('--pv-width', width + 'px');
+    if (persist) {
+      try { localStorage.setItem(PV_WIDTH_KEY, String(width)); } catch (_) { /* 隐私模式下忽略 */ }
+    }
+    return width;
+  }
+
+  function currentPreviewWidth() {
+    return parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pv-width'), 10) || 0;
+  }
+
+  function setPreviewWide(wide) {
+    document.body.classList.toggle('preview-wide', wide);
+    const button = $('#pvExpand');
+    button.classList.toggle('active', wide);
+    button.title = wide ? '还原预览宽度' : '展开预览';
+    button.setAttribute('aria-label', button.title);
+  }
+
   function detachActiveVideo() {
     if (!state.activeVideoKey) return;
     const entry = state.videoCache.get(state.activeVideoKey);
@@ -618,6 +644,7 @@
 
   function closePreview() {
     detachActiveVideo();
+    setPreviewWide(false);
     $('#preview').classList.add('hidden');
     $('#pvBody').innerHTML = '';
   }
@@ -671,7 +698,7 @@
       if (e.size > 512 * 1024) {
         body.appendChild(el('div', 'pv-empty', '文件较大（' + fmtSize(e.size) + '），仅支持下载查看'));
       } else {
-        const pre = el('pre', '', '加载中…');
+        const pre = el('pre', kind === 'code' ? 'code' : 'text', '加载中…');
         body.appendChild(pre);
         fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
           pre.textContent = t.length > 200000 ? t.slice(0, 200000) + '\n…（已截断）' : t;
@@ -744,6 +771,42 @@
 
   /* ---------- 启动 ---------- */
   $('#pvClose').onclick = closePreview;
+  $('#pvExpand').onclick = () => setPreviewWide(!document.body.classList.contains('preview-wide'));
+
+  const pvHandle = $('#pvResize');
+  let pvDragId = null;
+  pvHandle.addEventListener('pointerdown', (ev) => {
+    pvDragId = ev.pointerId;
+    try { pvHandle.setPointerCapture(ev.pointerId); } catch (_) { /* 合成事件无捕获目标时忽略 */ }
+    document.body.classList.add('resizing');
+    ev.preventDefault();
+  });
+  pvHandle.addEventListener('pointermove', (ev) => {
+    if (pvDragId !== ev.pointerId) return;
+    setPreviewWidth(window.innerWidth - ev.clientX, false);
+  });
+  const endPreviewDrag = (ev) => {
+    if (pvDragId !== ev.pointerId) return;
+    pvDragId = null;
+    document.body.classList.remove('resizing');
+    const width = currentPreviewWidth();
+    if (width) setPreviewWidth(width, true);
+  };
+  pvHandle.addEventListener('pointerup', endPreviewDrag);
+  pvHandle.addEventListener('pointercancel', endPreviewDrag);
+  pvHandle.addEventListener('dblclick', () => {
+    document.documentElement.style.removeProperty('--pv-width');
+    try { localStorage.removeItem(PV_WIDTH_KEY); } catch (_) { /* 忽略 */ }
+  });
+  window.addEventListener('resize', () => {
+    const width = currentPreviewWidth();
+    if (width) setPreviewWidth(width, false);
+  });
+  try {
+    const savedWidth = parseInt(localStorage.getItem(PV_WIDTH_KEY) || '0', 10);
+    if (savedWidth) setPreviewWidth(savedWidth, false);
+  } catch (_) { /* 忽略 */ }
+
   $('#settingsBtn').onclick = openSettings;
   $('#settingsClose').onclick = closeSettings;
   $('#settingsCancel').onclick = closeSettings;
