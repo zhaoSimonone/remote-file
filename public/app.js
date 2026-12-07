@@ -23,6 +23,80 @@
     videoCache: new Map(), activeVideoKey: null,
   };
 
+  /* ---------- 图标 ---------- */
+  const svgIcon = (inner, box) =>
+    `<svg viewBox="0 0 ${box || 24} ${box || 24}" aria-hidden="true" focusable="false">${inner}</svg>`;
+
+  /* 文件夹：参考 macOS Finder 的双层结构（后层深、前层浅），配色改用站点暖黄 */
+  const FOLDER_SHAPE =
+    '<path d="M2 6.3c0-1.1.9-2 2-2h4.4c.5 0 1 .2 1.4.6l1.3 1.4H20c1.1 0 2 .9 2 2v9.8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2z" fill="#d8a32a"/>' +
+    '<rect x="2" y="8.7" width="20" height="11.4" rx="2" fill="#f6cf62"/>' +
+    '<rect x="3.3" y="9.6" width="17.4" height="1.1" rx=".55" fill="#fff" opacity=".55"/>';
+
+  /* 文件：带折角的纸页 + 类型色标 */
+  const PAGE_SHAPE =
+    '<path d="M6.2 2.7h6.9l5.9 5.9v11.7c0 .9-.7 1.6-1.6 1.6H6.2c-.9 0-1.6-.7-1.6-1.6V4.3c0-.9.7-1.6 1.6-1.6z" fill="#fffdf8" stroke="#d5cdb4" stroke-width="1.1" stroke-linejoin="round"/>' +
+    '<path d="M13.1 2.9v4.3c0 .8.6 1.4 1.4 1.4h4.3" fill="#efe7cf" stroke="#d5cdb4" stroke-width="1.1" stroke-linejoin="round"/>';
+
+  const KIND_COLOR = {
+    image: '#d08341', video: '#8f83b7', audio: '#8f83b7', pdf: '#c46d68',
+    text: '#6d8fc4', code: '#6d8fc4', archive: '#9a8c63', doc: '#5c9b70', file: '#b3ab90',
+  };
+
+  const KIND_GLYPH = {
+    image: (c) =>
+      `<circle cx="9.3" cy="12.1" r="1.3" fill="${c}"/><path d="M6.9 18.5l3.1-4 2.3 2.7 1.7-2 3.1 3.3z" fill="${c}"/>`,
+    video: (c) => `<path d="M9.7 11.5v6l5.1-3z" fill="${c}" stroke="${c}" stroke-width="1" stroke-linejoin="round"/>`,
+    audio: (c) =>
+      `<path d="M10.2 16.3v-5.2l4.6-1v5.2" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle cx="8.9" cy="16.3" r="1.4" fill="${c}"/><circle cx="13.5" cy="15.3" r="1.4" fill="${c}"/>`,
+    pdf: (c) =>
+      `<rect x="6.3" y="13.1" width="11.4" height="5.1" rx="1.3" fill="${c}"/>` +
+      `<path d="M8.4 15.7h5.2" stroke="#fff" stroke-width="1.2" stroke-linecap="round"/>`,
+    text: (c) =>
+      `<path d="M7.4 12.4h9M7.4 15h9M7.4 17.6h5.4" stroke="${c}" stroke-width="1.3" stroke-linecap="round"/>`,
+    code: (c) =>
+      `<path d="M9.7 12.3l-2.4 2.5 2.4 2.5M13.3 12.3l2.4 2.5-2.4 2.5M12.1 11.6l-1.2 6.4" fill="none" stroke="${c}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>`,
+    archive: (c) =>
+      `<rect x="7" y="10.6" width="9" height="7.6" rx="1.3" fill="${c}" opacity=".2"/>` +
+      `<path d="M11 9.8v6.8" stroke="${c}" stroke-width="1.9" stroke-dasharray="1.5 1.4" stroke-linecap="round"/>`,
+    doc: (c) =>
+      `<rect x="7.3" y="11.3" width="8.4" height="1.8" rx=".9" fill="${c}"/>` +
+      `<path d="M7.4 15.4h8.2M7.4 17.8h5" stroke="${c}" stroke-width="1.25" stroke-linecap="round"/>`,
+    file: (c) => `<path d="M7.4 13.4h9M7.4 16.4h6" stroke="${c}" stroke-width="1.25" stroke-linecap="round"/>`,
+  };
+
+  const ICON = { folder: svgIcon(FOLDER_SHAPE) };
+  Object.keys(KIND_GLYPH).forEach((kind) => {
+    ICON[kind] = svgIcon(PAGE_SHAPE + KIND_GLYPH[kind](KIND_COLOR[kind]));
+  });
+
+  const stroke20 = (inner) =>
+    svgIcon(
+      `<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${inner}</g>`,
+      20
+    );
+
+  const CHEVRON = stroke20('<path d="M7.8 5.2 12.6 10l-4.8 4.8"/>');
+
+  const QUICK_ICON = {
+    home: stroke20('<path d="M3.2 9.6 10 3.8l6.8 5.8v6.6a1 1 0 0 1-1 1h-3.4v-4.3H7.6v4.3H4.2a1 1 0 0 1-1-1z"/>'),
+    desktop: stroke20('<rect x="2.6" y="3.8" width="14.8" height="9.6" rx="1.4"/><path d="M7 16.6h6M10 13.4v3.2"/>'),
+    documents: stroke20('<path d="M5.6 2.9h5.6l3.4 3.4v9.8a1 1 0 0 1-1 1H5.6a1 1 0 0 1-1-1V3.9a1 1 0 0 1 1-1z"/><path d="M7.3 10.6h5.4M7.3 13.2h5.4"/>'),
+    downloads: stroke20('<path d="M10 3.4v8.4M6.6 8.8 10 12.2l3.4-3.4"/><path d="M3.6 14.2v1.6a1 1 0 0 0 1 1h10.8a1 1 0 0 0 1-1v-1.6"/>'),
+    pictures: stroke20('<rect x="2.8" y="4.2" width="14.4" height="11.6" rx="1.6"/><circle cx="7.4" cy="8.2" r="1.2"/><path d="M3.4 14.4 7.6 10.4l2.6 2.5 2-1.9 4.2 3.6"/>'),
+    movies: stroke20('<rect x="2.8" y="4.2" width="14.4" height="11.6" rx="1.6"/><path d="M8.4 7.6v5.2l4.4-2.6z"/>'),
+    music: stroke20('<path d="M8 14.2V4.6l7-1.4v9.6"/><circle cx="6.1" cy="14.4" r="1.9"/><circle cx="13.1" cy="12.9" r="1.9"/>'),
+    disk: stroke20('<rect x="2.8" y="5.4" width="14.4" height="9.2" rx="1.8"/><path d="M2.8 11.4h14.4"/><circle cx="14.7" cy="13.3" r=".6" fill="currentColor"/>'),
+  };
+
+  function iconEl(cls, markup) {
+    const node = el('span', cls);
+    node.innerHTML = markup;
+    return node;
+  }
+  const entryIcon = (e) => iconEl('ico', e.isDir ? ICON.folder : ICON[e.kind] || ICON.file);
+
   const kindLabel = (e) => {
     if (e.isDir) return '文件夹';
     return {
@@ -152,12 +226,18 @@
     state.entries.forEach((e) => {
       box.appendChild(renderEntryRow(e));
     });
+    if (!state.entries.length) box.appendChild(renderEmpty('这个文件夹是空的', '可以点击右上角「新建文件夹」创建目录'));
 
-    const dirs = state.entries.filter((e) => e.isDir).length;
-    const files = state.entries.length - dirs;
-    $('#status').textContent =
-      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 已选 ${state.selectedEntries.size} 项`;
+    updateStatus();
     updateSelectionControls();
+  }
+
+  function renderEmpty(title, hint) {
+    const wrap = el('div', 'empty-state');
+    wrap.appendChild(iconEl('empty-ico', ICON.folder));
+    wrap.appendChild(el('div', 'empty-title', title));
+    if (hint) wrap.appendChild(el('div', 'empty-hint', hint));
+    return wrap;
   }
 
   function renderListHead() {
@@ -165,9 +245,9 @@
     head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', '名称'));
-    head.appendChild(el('div', 'head-label', '修改日期'));
-    head.appendChild(el('div', 'head-label align-right', '大小'));
-    head.appendChild(el('div', 'head-label', '种类'));
+    head.appendChild(el('div', 'head-label time', '修改日期'));
+    head.appendChild(el('div', 'head-label size align-right', '大小'));
+    head.appendChild(el('div', 'head-label file-type', '种类'));
     head.appendChild(el('div', 'head-label', '操作'));
     return head;
   }
@@ -190,9 +270,12 @@
       updateStatus();
     };
     row.appendChild(select);
-    row.appendChild(el('span', `ico ${e.isDir ? 'folder' : e.kind || 'file'}`, ''));
+    row.appendChild(entryIcon(e));
     const name = el('div', 'name');
-    if (e.isDir) name.appendChild(el('span', 'folder-chevron', '›'));
+    /* 文件夹和文件都占位一个箭头，保证两列名称左对齐 */
+    const chevron = iconEl('folder-chevron', CHEVRON);
+    if (!e.isDir) chevron.classList.add('placeholder');
+    name.appendChild(chevron);
     const label = el('span', 'fname', e.name);
     label.title = e.path;
     name.appendChild(label);
@@ -243,8 +326,14 @@
   function updateStatus() {
     const dirs = state.entries.filter((e) => e.isDir).length;
     const files = state.entries.length - dirs;
-    $('#status').textContent =
-      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 已选 ${state.selectedEntries.size} 项`;
+    const count = state.selectedEntries.size;
+    const box = $('#status');
+    box.textContent = `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件）`;
+    if (count) {
+      box.appendChild(el('span', 'status-pill', `已选 ${count} 项`));
+    } else {
+      box.appendChild(el('span', 'status-hint', '点击一行预览文件，勾选后可批量移动'));
+    }
   }
 
   function updateSelectionControls() {
@@ -258,9 +347,9 @@
   function treeNode(path, label, depth) {
     const wrap = el('div', 'tree-node');
     const row = el('div', 'tree-row');
-    const toggle = el('span', 'tree-toggle', '▶');
+    const toggle = iconEl('tree-toggle', CHEVRON);
     row.appendChild(toggle);
-    row.appendChild(el('span', 'ico folder', ''));
+    row.appendChild(iconEl('ico', ICON.folder));
     row.appendChild(el('span', 'tree-label', label));
     row.title = path;
     wrap.appendChild(row);
@@ -299,18 +388,18 @@
     ul.innerHTML = '';
     const home = state.home;
     const items = [
-      ['⌂', '主目录', home],
-      ['▣', '桌面', home + '/Desktop'],
-      ['▤', '文稿', home + '/Documents'],
-      ['↓', '下载', home + '/Downloads'],
-      ['◉', '图片', home + '/Pictures'],
-      ['▶', '影片', home + '/Movies'],
-      ['♪', '音乐', home + '/Music'],
+      ['home', '主目录', home],
+      ['desktop', '桌面', home + '/Desktop'],
+      ['documents', '文稿', home + '/Documents'],
+      ['downloads', '下载', home + '/Downloads'],
+      ['pictures', '图片', home + '/Pictures'],
+      ['movies', '影片', home + '/Movies'],
+      ['music', '音乐', home + '/Music'],
     ];
-    state.roots.filter((r) => r !== home).forEach((r) => items.push(['▱', r.replace('/Volumes/', '磁盘: '), r]));
+    state.roots.filter((r) => r !== home).forEach((r) => items.push(['disk', r.replace('/Volumes/', '磁盘: '), r]));
     items.forEach(([ico, label, p]) => {
       const li = el('li');
-      li.appendChild(el('span', 'ico', ico));
+      li.appendChild(iconEl('ico', QUICK_ICON[ico] || QUICK_ICON.disk));
       li.appendChild(el('span', '', label));
       li.onclick = () => navigate(p);
       li.dataset.path = p;
@@ -404,7 +493,7 @@
     list.innerHTML = '';
     entries.forEach((entry) => {
       const item = el('div', 'move-item');
-      item.appendChild(el('span', `ico ${entry.isDir ? 'folder' : entry.kind || 'file'}`, ''));
+      item.appendChild(entryIcon(entry));
       item.appendChild(el('span', '', entry.path));
       list.appendChild(item);
     });
@@ -607,6 +696,7 @@
       j.results.forEach((e) => {
         box.appendChild(renderEntryRow(e));
       });
+      if (!j.results.length) box.appendChild(renderEmpty('没有找到匹配的文件', '换个关键词试试，或按 Esc 返回目录'));
     } catch (err) {
       $('#status').textContent = '搜索失败：' + err.message;
     }
