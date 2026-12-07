@@ -367,6 +367,19 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 403);
   });
 
+  await t.test('CLI exits cleanly when the downstream pipe closes early', async () => {
+    // 大文件保证 CLI 还在写的时候下游已经退出，稳定触发 EPIPE
+    const big = path.join(dir, 'big.bin');
+    await fs.writeFile(big, Buffer.alloc(1024 * 1024, 7));
+    // pipefail 让管道整体状态反映 CLI 自身的退出码
+    const { stdout, stderr } = await promisify(execFile)('bash', ['-o', 'pipefail', '-c',
+      `"${process.execPath}" "${require.resolve('../bin/remote-file')}" cat "${big}" | head -c 1`], {
+      env: { ...process.env, REMOTE_FILE_URL: url, REMOTE_FILE_TOKEN: token },
+    });
+    assert.equal(stdout.length, 1);
+    assert.doesNotMatch(stderr, /EPIPE|Unhandled 'error' event/);
+  });
+
   await t.test('CLI uploads files and folders recursively', async () => {
     const target = path.join(root, 'CliUploads');
     const fileOutput = await cli('upload', localSingleFile, target);

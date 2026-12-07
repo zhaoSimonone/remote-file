@@ -11,6 +11,13 @@ const VERSION = require('../package.json').version;
 const DEFAULT_DEPTH = 2;
 const MAX_TREE_DEPTH = 8;
 
+// 下游管道提前关闭时（例如 `remote-file ls | head`），写 stdout 会触发 EPIPE。
+// 这是正常的管道行为，应当静默结束，而不是打印一段未处理异常的堆栈。
+process.stdout.on('error', (error) => {
+  if (error.code === 'EPIPE') process.exit(0);
+  throw error;
+});
+
 function loadLocalEnv() {
   const values = {};
   let source;
@@ -390,4 +397,8 @@ async function main() {
   }
 }
 
-main().catch((error) => fail(error.message));
+main().catch((error) => {
+  // 流式输出（cat）时管道被关闭，同样按正常结束处理
+  if (error && error.code === 'EPIPE') process.exit(0);
+  fail(error.message);
+});
