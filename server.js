@@ -13,6 +13,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
 
 const APP_DIR = __dirname;
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
@@ -259,6 +260,167 @@ function parentOf(p) {
   return par;
 }
 
+function normalizePathInput(input) {
+  if (!input || typeof input !== 'string') return null;
+  return path.resolve(path.isAbsolute(input) ? input : path.join(HOME, input));
+}
+
+async function resolveSafeCreationPath(input) {
+  const target = normalizePathInput(input);
+  if (!target || !ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) return null;
+
+  let existing = target;
+  while (true) {
+    try {
+      await withTimeout(fsp.lstat(existing), 8000, '检查目录');
+      break;
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        const next = path.dirname(existing);
+        if (next === existing) return null;
+        existing = next;
+        continue;
+      }
+      if (e.code === 504) throw e;
+      if (e.code === 'EACCES' || e.code === 'EPERM') {
+        throw Object.assign(new Error('权限受限'), { code: 403 });
+      }
+      throw Object.assign(new Error('路径不可用'), { code: 404 });
+    }
+  }
+
+  const existingStat = await withTimeout(fsp.lstat(existing), 8000, '检查目录');
+  if (!existingStat.isDirectory()) return null;
+  const safeExisting = await resolveSafe(existing);
+  if (!safeExisting || safeExisting !== existing) return null;
+  return target;
+}
+
+async function resolveUploadTarget(input) {
+  const target = normalizePathInput(input);
+  if (!target || target === path.parse(target).root) return null;
+  if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) return null;
+
+  const parent = path.dirname(target);
+  const safeParent = await resolveSafe(parent);
+  if (!safeParent || safeParent !== parent) return null;
+
+  let existing = null;
+  try {
+    existing = await withTimeout(fsp.lstat(target), 8000, '检查目标');
+  } catch (e) {
+    if (e.code === 504) throw e;
+    if (e.code !== 'ENOENT') {
+      if (e.code === 'EACCES' || e.code === 'EPERM') {
+        throw Object.assign(new Error('权限受限'), { code: 403 });
+      }
+      throw Object.assign(new Error('无法检查目标路径'), { code: 403 });
+    }
+  }
+  return { target, parent, existing };
+}
+
+async function handleMkdir(urlObj, res) {
+  const input = urlObj.searchParams.get('p');
+  if (!input) return sendJSON(res, 400, { error: '缺少目标目录路径' });
+
+  let target;
+  try {
+    target = await resolveSafeCreationPath(input);
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+  if (!target) return sendJSON(res, 403, { error: '目标目录不在允许范围内' });
+
+  try {
+    const existing = await withTimeout(fsp.lstat(target), 8000, '检查目录');
+    if (existing.isSymbolicLink()) {
+      return sendJSON(res, 400, { error: '不支持写入符号链接目录' });
+    }
+    if (!existing.isDirectory()) {
+      return sendJSON(res, 409, { error: '目标路径不是目录' });
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      return sendJSON(res, e.code === 504 ? 504 : 403, {
+        error: e.code === 504 ? e.message : '无法检查目标目录',
+      });
+    }
+    try {
+      await withTimeout(fsp.mkdir(target, { recursive: true, mode: 0o755 }), 15000, '创建目录');
+    } catch (createError) {
+      if (createError.code === 'EEXIST') {
+        return sendJSON(res, 409, { error: '目标路径不是目录' });
+      }
+      return sendJSON(res, createError.code === 504 ? 504 : 403, {
+        error: createError.code === 504 ? createError.message : '创建目录失败',
+      });
+    }
+  }
+
+  let safeTarget;
+  try {
+    safeTarget = await resolveSafe(target);
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+  if (!safeTarget || safeTarget !== target) {
+    return sendJSON(res, 403, { error: '目标目录不在允许范围内' });
+  }
+  return sendJSON(res, 200, { ok: true, path: target });
+}
+
+async function handleUpload(req, urlObj, res) {
+  const input = urlObj.searchParams.get('p');
+  if (!input) return sendJSON(res, 400, { error: '缺少目标文件路径' });
+
+  let resolved;
+  try {
+    resolved = await resolveUploadTarget(input);
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+  if (!resolved) return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+  if (resolved.existing) {
+    if (resolved.existing.isSymbolicLink()) {
+      return sendJSON(res, 400, { error: '不支持覆盖符号链接' });
+    }
+    return sendJSON(res, 409, { error: '目标文件已存在，上传不会覆盖已有文件' });
+  }
+
+  const tempPath = path.join(
+    resolved.parent,
+    `.remote-file-upload-${process.pid}-${crypto.randomBytes(10).toString('hex')}.tmp`,
+  );
+  try {
+    const output = fs.createWriteStream(tempPath, { flags: 'wx', mode: 0o600 });
+    await pipeline(req, output);
+    // 同目录硬链接让最终文件在完整写入后一次性出现，同时拒绝并发覆盖。
+    await withTimeout(fsp.link(tempPath, resolved.target), 15000, '写入文件');
+    await withTimeout(fsp.unlink(tempPath), 8000, '清理临时文件');
+  } catch (e) {
+    try { await fsp.unlink(tempPath); } catch (_) {}
+    if (e.code === 'EEXIST') {
+      return sendJSON(res, 409, { error: '目标文件已存在，上传不会覆盖已有文件' });
+    }
+    if (e.code === 'EACCES' || e.code === 'EPERM') {
+      return sendJSON(res, 403, { error: '没有写入目标目录的权限' });
+    }
+    if (e.code === 'ABORT_ERR' || e.code === 'ECONNRESET' || req.destroyed) return;
+    return sendJSON(res, e.code === 504 ? 504 : 500, {
+      error: e.code === 504 ? e.message : '上传失败',
+    });
+  }
+
+  let stat;
+  try {
+    stat = await withTimeout(fsp.stat(resolved.target), 8000, '读取文件');
+  } catch (_) {
+    return sendJSON(res, 500, { error: '上传完成但无法读取目标文件' });
+  }
+  return sendJSON(res, 201, { ok: true, path: resolved.target, size: stat.size });
+}
+
 async function readJSONBody(req, maxBytes = 4096) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -453,7 +615,9 @@ async function serveFile(req, res, filePath, urlObj) {
   const headers = {
     'Content-Type': type,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': 'private, max-age=0, must-revalidate',
+    'Cache-Control': type.startsWith('video/')
+      ? 'private, max-age=3600'
+      : 'private, max-age=0, must-revalidate',
     'Content-Disposition': disp,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "sandbox; default-src 'none'",
@@ -520,11 +684,14 @@ const server = http.createServer(async (req, res) => {
   // 文件读取仅允许 GET/HEAD；令牌轮换和重命名是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
   const isRenameEndpoint = urlObj.pathname === '/api/rename';
-  if (!isTokenEndpoint && !isRenameEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
+  const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
+  const isUploadEndpoint = urlObj.pathname === '/api/upload';
+  const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint || isUploadEndpoint;
+  if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('不支持该操作');
   }
-  if ((isTokenEndpoint || isRenameEndpoint) && req.method !== 'POST') {
+  if (isWriteEndpoint && req.method !== 'POST') {
     res.writeHead(405, { 'Allow': 'POST' });
     return res.end('method not allowed');
   }
@@ -593,6 +760,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (urlObj.pathname === '/api/rename') return handleRename(req, res);
+  if (urlObj.pathname === '/api/mkdir') return handleMkdir(urlObj, res);
+  if (urlObj.pathname === '/api/upload') return handleUpload(req, urlObj, res);
   if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
   if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);
 

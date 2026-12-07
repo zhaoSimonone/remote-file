@@ -8,7 +8,7 @@
 
 ## 特性
 
-- **受限写入**：文件读取保持只读，仅允许在当前目录内重命名文件或文件夹，不支持移动、覆盖、删除
+- **受限写入**：文件读取保持只读，网页端支持重命名和下载，CLI 支持向白名单目录上传文件或文件夹；默认不覆盖、不移动、不删除
 - **零依赖**：只用 Node.js 标准库，`git clone` 后直接 `node server.js` 即可运行
 - **视频可拖动**：完整实现 HTTP Range（`206 Partial Content`），进度条可任意跳转
 - **多格式预览**：图片、视频、音频、PDF、文本与代码
@@ -37,7 +37,7 @@ curl -H "X-FB-Token: $(cat ~/.filbrowser/token)" http://127.0.0.1:8787/api/list
 
 ## CLI 命令
 
-项目提供零依赖 Node.js CLI，用于在当前命令行查看远端文件目录和文本文件：
+项目提供零依赖 Node.js CLI，用于在当前命令行查看远端文件目录、读取文本文件，并从当前电脑上传文件到被访问电脑：
 
 ```bash
 # 当前项目目录直接运行
@@ -63,9 +63,15 @@ remote-file ls Documents
 remote-file tree --depth 3 Documents
 remote-file cat Documents/README.md
 remote-file ls --json
+
+# 上传单个文件：目标参数是远端目录
+remote-file upload ./video.mp4 /Users/simon/Downloads
+
+# 上传文件夹：会保留 local-assets 这一层目录和内部结构
+remote-file upload ./local-assets /Users/macbook/Desktop
 ```
 
-也可以把站点地址中的 `?k=` 令牌直接交给 `--url`。CLI 只有读取接口，不提供上传、删除、移动或重命名文件的能力；网页端可在当前目录内重命名。
+也可以把站点地址中的 `?k=` 令牌直接交给 `--url`。上传默认拒绝覆盖已有目标文件；上传文件夹会递归上传普通文件并创建空目录，不支持符号链接和特殊文件。
 
 ## 安装依赖与验证
 
@@ -271,8 +277,9 @@ location /remote/ {
 
 ## 安全边界
 
-- 文件读取接口仅允许 `GET` / `HEAD`，重命名接口仅接受已鉴权的 `POST`
+- 文件读取接口仅允许 `GET` / `HEAD`，重命名、创建目录和上传接口仅接受已鉴权的 `POST`
 - 重命名只接受当前目录内的单个名称，禁止路径分隔符、符号链接、敏感路径和已有目标
+- 上传只允许写入 `FB_ROOTS` 内的安全目录；使用同目录临时文件完成后再原子创建目标文件，默认拒绝覆盖
 - 令牌轮换接口 `POST /api/token` 需携带当前有效令牌，并校验长度与字符集
 - 路径必须落在 `FB_ROOTS` 之内，否则 `403`
 - 默认屏蔽：`~/.ssh` `~/.aws` `~/.gnupg` `~/.kube` `~/.docker` `~/.minimax` `~/.config`

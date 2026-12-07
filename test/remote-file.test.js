@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const http = require('node:http');
 const { spawn, execFile } = require('node:child_process');
 const { once } = require('node:events');
 const readline = require('node:readline');
@@ -18,10 +19,17 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const file = path.join(dir, 'sample.md');
   const renameDir = path.join(root, 'Rename Me');
   const renameFile = path.join(dir, 'rename-me.txt');
+  const uploadDir = path.join(root, 'Uploads');
+  const localUploadDir = path.join(tmp, 'local-upload');
+  const localSingleFile = path.join(tmp, 'single-upload.txt');
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, 'sample');
   await fs.mkdir(renameDir);
   await fs.writeFile(renameFile, 'rename me');
+  await fs.mkdir(path.join(localUploadDir, 'nested', 'empty'), { recursive: true });
+  await fs.writeFile(path.join(localUploadDir, 'root.txt'), 'root upload');
+  await fs.writeFile(path.join(localUploadDir, 'nested', 'child.txt'), 'nested upload');
+  await fs.writeFile(localSingleFile, 'single upload');
   await fs.writeFile(path.join(root, '.notes'), '');
   await fs.writeFile(path.join(root, '.env.local'), 'fixture');
   const token = 'local-test-credential';
@@ -39,6 +47,11 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const headers = { 'X-FB-Token': token };
   const cli = (...args) => promisify(execFile)(process.execPath, [require.resolve('../bin/remote-file'), ...args],
     { env: { ...process.env, REMOTE_FILE_URL: url, REMOTE_FILE_TOKEN: token } }).then((r) => r.stdout);
+  const postJSON = (pathname, body, extraHeaders = {}) => fetch(`${url}${pathname}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers, ...extraHeaders },
+    body: JSON.stringify(body),
+  });
 
   await t.test('list starts at the configured root; hidden option is consistent', async () => {
     const list = JSON.parse(await cli('ls', '--json'));
@@ -61,6 +74,13 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     const res = await fetch(`${url}f?p=${encodeURIComponent(file)}`, { headers: { ...headers, Range: 'bytes=1-3' } });
     assert.equal(res.status, 206);
     assert.equal(await res.text(), 'amp');
+  });
+  await t.test('video responses can be reused by the browser for one hour', async () => {
+    const video = path.join(dir, 'video-fixture.mp4');
+    await fs.writeFile(video, 'video fixture');
+    const res = await fetch(`${url}f?p=${encodeURIComponent(video)}`, { headers });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'private, max-age=3600');
   });
   await t.test('auth, private files, and search scope', async () => {
     assert.equal((await fetch(`${url}api/list`)).status, 401);
@@ -125,5 +145,84 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
 
     res = await rename({ path: root, name: 'renamed-root' }, { headers });
     assert.equal(res.status, 403);
+  });
+
+  await t.test('upload is authenticated, scoped, atomic, and does not overwrite', async () => {
+    const targetFile = path.join(uploadDir, 'api.txt');
+    const mkdirPath = `${url}api/mkdir?p=${encodeURIComponent(uploadDir)}`;
+    assert.equal((await fetch(mkdirPath, { method: 'POST' })).status, 401);
+
+    let res = await fetch(`${url}api/upload?p=${encodeURIComponent(targetFile)}`, {
+      method: 'POST',
+      body: 'unauthorized',
+    });
+    assert.equal(res.status, 401);
+
+    res = await postJSON(`api/mkdir?p=${encodeURIComponent(uploadDir)}`, {});
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).path, uploadDir);
+
+    res = await fetch(`${url}api/upload?p=${encodeURIComponent(targetFile)}`, {
+      method: 'POST',
+      headers,
+      body: 'uploaded content',
+    });
+    assert.equal(res.status, 201);
+    assert.equal(await fs.readFile(targetFile, 'utf8'), 'uploaded content');
+
+    res = await fetch(`${url}api/upload?p=${encodeURIComponent(targetFile)}`, {
+      method: 'POST',
+      headers,
+      body: 'must not replace',
+    });
+    assert.equal(res.status, 409);
+    assert.equal(await fs.readFile(targetFile, 'utf8'), 'uploaded content');
+
+    res = await fetch(`${url}api/upload?p=${encodeURIComponent(path.join(tmp, 'outside.txt'))}`, {
+      method: 'POST',
+      headers,
+      body: 'outside',
+    });
+    assert.equal(res.status, 403);
+
+    const outside = path.join(tmp, 'outside');
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(root, 'link-outside'));
+    res = await fetch(`${url}api/upload?p=${encodeURIComponent(path.join(root, 'link-outside', 'escaped.txt'))}`, {
+      method: 'POST',
+      headers,
+      body: 'escaped',
+    });
+    assert.equal(res.status, 403);
+
+    const interrupted = path.join(uploadDir, 'interrupted.bin');
+    await new Promise((resolve) => {
+      const request = http.request(
+        new URL(`api/upload?p=${encodeURIComponent(interrupted)}`, url),
+        { method: 'POST', headers: { ...headers, 'Content-Length': '100000' } },
+        (response) => { response.resume(); response.on('end', resolve); },
+      );
+      request.on('error', resolve);
+      request.write(Buffer.alloc(10, 'x'));
+      setTimeout(() => request.destroy(), 20);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await assert.rejects(fs.access(interrupted));
+    const leftovers = (await fs.readdir(uploadDir)).filter((name) => name.includes('.remote-file-upload-'));
+    assert.deepEqual(leftovers, []);
+  });
+
+  await t.test('CLI uploads files and folders recursively', async () => {
+    const target = path.join(root, 'CliUploads');
+    const fileOutput = await cli('upload', localSingleFile, target);
+    assert.match(fileOutput, /完成：1 个文件/);
+    assert.equal(await fs.readFile(path.join(target, path.basename(localSingleFile)), 'utf8'), 'single upload');
+
+    const folderOutput = await cli('upload', localUploadDir, target);
+    assert.match(folderOutput, /完成：2 个文件/);
+    assert.equal(await fs.readFile(path.join(target, 'local-upload', 'root.txt'), 'utf8'), 'root upload');
+    assert.equal(await fs.readFile(path.join(target, 'local-upload', 'nested', 'child.txt'), 'utf8'), 'nested upload');
+    const emptyStat = await fs.stat(path.join(target, 'local-upload', 'nested', 'empty'));
+    assert.equal(emptyStat.isDirectory(), true);
   });
 });

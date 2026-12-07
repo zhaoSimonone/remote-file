@@ -19,7 +19,7 @@
 
   const state = {
     path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
-    selectedPath: null, renameEntry: null,
+    selectedPath: null, renameEntry: null, videoCache: new Map(), activeVideoKey: null,
   };
 
   const kindLabel = (e) => {
@@ -63,8 +63,14 @@
       return j;
     });
 
-  const fileUrl = (p, dl) =>
-    `${BASE}/f?p=${encodeURIComponent(p)}&k=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
+  const fileUrl = (p, dl, version) => {
+    const query = new URLSearchParams({ p, k: TOKEN });
+    if (dl) query.set('dl', '1');
+    if (version) query.set('v', version);
+    return `${BASE}/f?${query.toString()}`;
+  };
+
+  const videoVersion = (entry) => `${entry.mtime || 0}-${entry.size || 0}`;
 
   function accessUrl(path) {
     const url = new URL(`${BASE || ''}/`, location.origin);
@@ -178,6 +184,15 @@
     row.appendChild(el('div', 'meta size', e.isDir ? '—' : fmtSize(e.size)));
     row.appendChild(el('div', 'file-type', kindLabel(e)));
     const actions = el('div', 'row-actions');
+    if (!e.isDir) {
+      const downloadButton = el('a', 'row-download', '↓ 下载');
+      downloadButton.href = fileUrl(e.path, true);
+      downloadButton.download = '';
+      downloadButton.title = `下载 ${e.name}`;
+      downloadButton.setAttribute('aria-label', `下载 ${e.name}`);
+      downloadButton.onclick = (ev) => ev.stopPropagation();
+      actions.appendChild(downloadButton);
+    }
     const copyButton = el('button', 'row-copy', '⧉ 复制');
     copyButton.type = 'button';
     copyButton.title = '复制完整路径';
@@ -345,7 +360,32 @@
   }
 
   /* ---------- 预览 ---------- */
+  function detachActiveVideo() {
+    if (!state.activeVideoKey) return;
+    const entry = state.videoCache.get(state.activeVideoKey);
+    if (entry?.element) {
+      entry.element.pause();
+      if (entry.element.parentNode) entry.element.remove();
+    }
+    state.activeVideoKey = null;
+  }
+
+  function rememberVideo(key, video) {
+    state.videoCache.delete(key);
+    state.videoCache.set(key, { element: video });
+    while (state.videoCache.size > 3) {
+      const oldestKey = [...state.videoCache.keys()].find((candidate) => candidate !== state.activeVideoKey);
+      if (!oldestKey) break;
+      const oldest = state.videoCache.get(oldestKey);
+      oldest.element.pause();
+      oldest.element.removeAttribute('src');
+      oldest.element.load();
+      state.videoCache.delete(oldestKey);
+    }
+  }
+
   function closePreview() {
+    detachActiveVideo();
     $('#preview').classList.add('hidden');
     $('#pvBody').innerHTML = '';
   }
@@ -359,6 +399,7 @@
     const dl = $('#pvDownload');
     dl.href = fileUrl(e.path, true);
     const body = $('#pvBody');
+    detachActiveVideo();
     body.innerHTML = '';
 
     const kind = e.kind;
@@ -368,11 +409,20 @@
       img.alt = e.name;
       body.appendChild(img);
     } else if (kind === 'video') {
-      const v = el('video');
+      const key = `${e.path}\0${videoVersion(e)}`;
+      let v = state.videoCache.get(key)?.element;
+      if (!v) {
+        v = el('video');
+        v.src = fileUrl(e.path, false, videoVersion(e));
+        rememberVideo(key, v);
+      } else {
+        state.videoCache.delete(key);
+        state.videoCache.set(key, { element: v });
+      }
       v.controls = true;
-      v.preload = 'metadata';
+      v.preload = 'auto';
       v.playsInline = true;
-      v.src = fileUrl(e.path);
+      state.activeVideoKey = key;
       body.appendChild(v);
       const note = el('div', 'pv-note', '支持拖动进度条（HTTP Range 分段传输）');
       body.appendChild(note);

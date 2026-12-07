@@ -43,6 +43,7 @@ Usage:
   remote-file [options] ls [path]
   remote-file [options] tree [path]
   remote-file [options] cat <path>
+  remote-file [options] upload <local-file-or-folder> <remote-directory>
 
 Options:
   --url <url>       Server URL, or set REMOTE_FILE_URL
@@ -58,6 +59,8 @@ Examples:
   remote-file --url https://files.example.com --token TOKEN ls /Users/me/Documents
   remote-file tree --depth 3 /Users/me/Documents
   remote-file cat /Users/me/Documents/README.md
+  remote-file upload ./video.mp4 /Users/simon/Downloads
+  remote-file upload ./assets /Users/macbook/Desktop
 `);
 }
 
@@ -98,9 +101,17 @@ function parseArgs(argv) {
   }
 
   options.command = positional[0] || 'ls';
-  options.path = positional[1] || '';
-  if (positional.length > 2) {
-    throw new Error('只接受一个远端路径参数');
+  if (options.command === 'upload') {
+    if (positional.length !== 3) {
+      throw new Error('upload 需要本地文件或文件夹、远端目标目录两个参数');
+    }
+    options.localPath = positional[1];
+    options.remotePath = positional[2];
+  } else {
+    options.path = positional[1] || '';
+    if (positional.length > 2) {
+      throw new Error('只接受一个远端路径参数');
+    }
   }
   return options;
 }
@@ -135,9 +146,13 @@ function resolveConnection(options) {
   return { origin: parsed.origin, basePath, token };
 }
 
-function request(connection, pathname, searchParams = {}) {
+function requestUrl(connection, pathname, searchParams = {}) {
   const query = new URLSearchParams(searchParams);
-  const url = new URL(`${connection.origin}${connection.basePath}${pathname}?${query}`);
+  return new URL(`${connection.origin}${connection.basePath}${pathname}?${query}`);
+}
+
+function request(connection, pathname, searchParams = {}) {
+  const url = requestUrl(connection, pathname, searchParams);
   const transport = url.protocol === 'https:' ? https : http;
 
   return new Promise((resolve, reject) => {
@@ -154,6 +169,35 @@ function request(connection, pathname, searchParams = {}) {
     });
     req.setTimeout(30000, () => req.destroy(new Error('请求超时')));
     req.on('error', reject);
+  });
+}
+
+function post(connection, pathname, searchParams = {}, headers = {}, body = null) {
+  const url = requestUrl(connection, pathname, searchParams);
+  const transport = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = transport.request(url, {
+      method: 'POST',
+      headers: { 'X-FB-Token': connection.token, ...headers },
+    }, (res) => {
+      readText(res).then((text) => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          let detail = text.trim();
+          try { detail = JSON.parse(text).error || detail; } catch (_) {}
+          reject(new Error(`HTTP ${res.statusCode} ${detail || res.statusMessage || '请求失败'}`));
+          return;
+        }
+        resolve({ statusCode: res.statusCode, text });
+      }).catch(reject);
+    });
+    req.setTimeout(30 * 60 * 1000, () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+    if (body) {
+      body.on('error', (error) => req.destroy(error));
+      body.pipe(req);
+    } else {
+      req.end();
+    }
   });
 }
 
@@ -244,11 +288,89 @@ async function printCat(connection, remotePath, options) {
   }
 }
 
+function parseJSON(text, message) {
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    throw new Error(message);
+  }
+}
+
+function joinRemote(base, name) {
+  return base ? path.posix.join(base, name) : name;
+}
+
+async function makeRemoteDirectory(connection, remotePath) {
+  const result = await post(connection, '/api/mkdir', { p: remotePath }, { 'Content-Length': '0' });
+  return parseJSON(result.text, '服务器返回了无效 JSON');
+}
+
+async function uploadFile(connection, localPath, remotePath) {
+  const stat = await fs.promises.lstat(localPath);
+  if (!stat.isFile()) {
+    if (stat.isSymbolicLink()) throw new Error(`不支持上传符号链接：${localPath}`);
+    throw new Error(`不是普通文件：${localPath}`);
+  }
+  const input = fs.createReadStream(localPath);
+  const result = await post(
+    connection,
+    '/api/upload',
+    { p: remotePath },
+    { 'Content-Length': String(stat.size) },
+    input,
+  );
+  return parseJSON(result.text, '服务器返回了无效 JSON');
+}
+
+async function uploadDirectory(connection, localPath, remotePath, results) {
+  await makeRemoteDirectory(connection, remotePath);
+  const entries = await fs.promises.readdir(localPath, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  for (const entry of entries) {
+    const childLocal = path.join(localPath, entry.name);
+    const childRemote = joinRemote(remotePath, entry.name);
+    if (entry.isDirectory()) {
+      await uploadDirectory(connection, childLocal, childRemote, results);
+    } else if (entry.isFile()) {
+      const uploaded = await uploadFile(connection, childLocal, childRemote);
+      results.push({ localPath: childLocal, ...uploaded });
+    } else {
+      throw new Error(`不支持上传特殊文件或符号链接：${childLocal}`);
+    }
+  }
+}
+
+async function uploadSource(connection, localInput, remoteDirectory, options) {
+  const localPath = path.resolve(localInput);
+  const stat = await fs.promises.lstat(localPath);
+  if (stat.isSymbolicLink()) throw new Error(`不支持上传符号链接：${localInput}`);
+  await makeRemoteDirectory(connection, remoteDirectory);
+
+  const results = [];
+  if (stat.isFile()) {
+    const uploaded = await uploadFile(connection, localPath, joinRemote(remoteDirectory, path.basename(localPath)));
+    results.push({ localPath, ...uploaded });
+  } else if (stat.isDirectory()) {
+    await uploadDirectory(connection, localPath, joinRemote(remoteDirectory, path.basename(localPath)), results);
+  } else {
+    throw new Error(`不支持上传该类型：${localInput}`);
+  }
+
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify({ source: localPath, target: remoteDirectory, files: results }, null, 2)}\n`);
+  } else {
+    for (const result of results) {
+      process.stdout.write(`uploaded ${result.localPath} -> ${result.path} (${fmtSize(result.size)})\n`);
+    }
+    process.stdout.write(`完成：${results.length} 个文件\n`);
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) return printHelp();
   if (options.version) return process.stdout.write(`${VERSION}\n`);
-  if (!['ls', 'tree', 'cat'].includes(options.command)) {
+  if (!['ls', 'tree', 'cat', 'upload'].includes(options.command)) {
     throw new Error(`未知命令 ${options.command}，使用 --help 查看用法`);
   }
   if (!Number.isInteger(options.depth) || options.depth < 0 || options.depth > MAX_TREE_DEPTH) {
@@ -261,8 +383,10 @@ async function main() {
     printList(data, options);
   } else if (options.command === 'tree') {
     await printTree(connection, options.path, options);
-  } else {
+  } else if (options.command === 'cat') {
     await printCat(connection, options.path, options);
+  } else {
+    await uploadSource(connection, options.localPath, options.remotePath, options);
   }
 }
 

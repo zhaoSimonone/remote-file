@@ -249,7 +249,7 @@ button { cursor: pointer; }
 /* Finder-like compact list */
 .row {
   display: grid;
-  grid-template-columns: 22px minmax(180px, 1fr) 166px 86px 112px 118px;
+  grid-template-columns: 22px minmax(180px, 1fr) 166px 86px 112px 182px;
   gap: 10px;
   align-items: center;
   min-height: 34px;
@@ -357,6 +357,30 @@ button { cursor: pointer; }
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+}
+.row-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 55px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #e0c45a;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+}
+.row-download:hover {
+  border-color: #c9a52a;
+  background: #f1bd32;
+}
+.row-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .row-rename {
   display: inline-flex;
@@ -556,12 +580,12 @@ button { cursor: pointer; }
 @media (max-width: 1050px) {
   .sidebar { width: 205px; flex-basis: 205px; }
   .preview { width: 34%; flex-basis: 34%; min-width: 260px; }
-  .row { grid-template-columns: 20px minmax(160px, 1fr) 132px 74px 92px 118px; gap: 7px; }
+  .row { grid-template-columns: 20px minmax(160px, 1fr) 132px 74px 92px 182px; gap: 7px; }
 }
 @media (max-width: 860px) {
   .sidebar { display: none; }
   .preview { width: 100%; flex: 1 1 auto; min-width: 0; }
-  .row { grid-template-columns: 20px minmax(150px, 1fr) 128px 72px 90px 118px; }
+  .row { grid-template-columns: 20px minmax(150px, 1fr) 128px 72px 90px 182px; }
   .searchbox { width: min(260px, 40vw); }
 }
 @media (max-width: 620px) {
@@ -573,8 +597,9 @@ button { cursor: pointer; }
   .searchwrap .icon-button { display: none; }
   .crumbrow { padding: 6px 12px; }
   .listing { padding: 4px 7px 32px; }
-  .row { grid-template-columns: 20px minmax(120px, 1fr) 92px 90px; gap: 6px; padding: 0 6px; }
-  .row-copy, .row-rename { width: 40px; font-size: 0; }
+  .row { grid-template-columns: 20px minmax(120px, 1fr) 92px 124px; gap: 6px; padding: 0 6px; }
+  .row-download, .row-copy, .row-rename { width: 32px; font-size: 0; }
+  .row-download::before { content: "↓"; font-size: 15px; }
   .row-copy::before { content: "⧉"; font-size: 14px; }
   .row-rename::before { content: "✎"; font-size: 14px; }
   .row .file-type, .row .size, .row.head .head-label:nth-child(4), .row.head .head-label:nth-child(5) { display: none; }
