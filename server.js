@@ -14,6 +14,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
+const { Transform } = require('stream');
 
 const APP_DIR = __dirname;
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
@@ -23,6 +24,19 @@ const STATE_DIR = process.env.FB_STATE_DIR || path.join(os.homedir(), '.filbrows
 const TOKEN_FILE = path.join(STATE_DIR, 'token');
 // 反代到子路径时使用，例如 FB_BASE_PATH=/remote
 const BASE_PATH = ('/' + (process.env.FB_BASE_PATH || '').replace(/^\/+|\/+$/g, '')).replace(/\/$/, '') || '';
+// 单次上传的大小上限，避免公网服务被写满磁盘（默认 2 GiB）
+const MAX_UPLOAD_BYTES = (() => {
+  const fallback = 2 * 1024 * 1024 * 1024;
+  const raw = process.env.FB_MAX_UPLOAD_BYTES;
+  if (!raw) return fallback;
+  const parsed = Math.floor(Number(raw));
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    // 配置写错时回退到默认值，而不是静默降成 1 字节
+    console.warn(`[fb] FB_MAX_UPLOAD_BYTES="${raw}" 无效，回退到默认 2 GiB`);
+    return fallback;
+  }
+  return parsed;
+})();
 
 // 令牌为可变状态：启动时读取，运行期可更新并落盘
 let TOKEN = '';
@@ -119,6 +133,15 @@ function isBlocked(p) {
     p.split(path.sep).some((part) => /^(?:\.env(?:\..*)?|\.git)$|\.(?:pem|key)$/i.test(part));
 }
 
+/**
+ * 判断 p 的子树里是否存在被屏蔽的路径。
+ * 改名会让整个子树换到新的绝对路径，屏蔽目录（如 ~/Library/Keychains）可能因此脱离屏蔽范围，
+ * 因此含有屏蔽子目录的目录不允许改名。
+ */
+function containsBlocked(p) {
+  return BLOCKED.some((b) => isUnder(b, p));
+}
+
 const START_DIR = ROOTS.some((r) => isUnder(HOME, r)) && !isBlocked(HOME)
   ? HOME : ROOTS.find((r) => !isBlocked(r));
 
@@ -193,6 +216,18 @@ function safeTokenEqual(value, expected) {
 function tokenOk(req, urlObj) {
   return requestCredentials(req, urlObj)
     .some((credential) => [TOKEN, ...TOKEN_ALIASES].some((candidate) => safeTokenEqual(credential, candidate)));
+}
+
+/**
+ * 判断凭据是否显式提供且有效（请求头或查询参数），而非仅来自 Cookie。
+ * Cookie 会被浏览器自动带上，跨站表单即可触发写操作；
+ * 写操作必须显式携带有效令牌，避免 CSRF 形态。
+ */
+function hasExplicitCredential(req, urlObj) {
+  const explicit = [req.headers['x-fb-token'], urlObj.searchParams.get('k')]
+    .filter((value) => typeof value === 'string' && value);
+  return explicit.some((credential) =>
+    [TOKEN, ...TOKEN_ALIASES].some((candidate) => safeTokenEqual(credential, candidate)));
 }
 
 function authorizedCredential(req, urlObj) {
@@ -388,18 +423,39 @@ async function handleUpload(req, urlObj, res) {
     return sendJSON(res, 409, { error: '目标文件已存在，上传不会覆盖已有文件' });
   }
 
+  // 提前拒绝超限的上传，避免把磁盘写满
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
+    return sendJSON(res, 413, { error: '文件超过上传大小上限' });
+  }
+
   const tempPath = path.join(
     resolved.parent,
     `.remote-file-upload-${process.pid}-${crypto.randomBytes(10).toString('hex')}.tmp`,
   );
   try {
     const output = fs.createWriteStream(tempPath, { flags: 'wx', mode: 0o600 });
-    await pipeline(req, output);
+    // 流式计数，未声明 Content-Length 时同样在超限处中断
+    let written = 0;
+    const limiter = new Transform({
+      transform(chunk, _enc, cb) {
+        written += chunk.length;
+        if (written > MAX_UPLOAD_BYTES) {
+          cb(Object.assign(new Error('文件超过上传大小上限'), { code: 413 }));
+          return;
+        }
+        cb(null, chunk);
+      },
+    });
+    await pipeline(req, limiter, output);
     // 同目录硬链接让最终文件在完整写入后一次性出现，同时拒绝并发覆盖。
     await withTimeout(fsp.link(tempPath, resolved.target), 15000, '写入文件');
     await withTimeout(fsp.unlink(tempPath), 8000, '清理临时文件');
   } catch (e) {
     try { await fsp.unlink(tempPath); } catch (_) {}
+    if (e.code === 413) {
+      return sendJSON(res, 413, { error: '文件超过上传大小上限' });
+    }
     if (e.code === 'EEXIST') {
       return sendJSON(res, 409, { error: '目标文件已存在，上传不会覆盖已有文件' });
     }
@@ -450,6 +506,11 @@ async function readJSONBody(req, maxBytes = 4096) {
 }
 
 async function handleRename(req, res) {
+  // 只接受 application/json：跨站表单无法触发该 Content-Type（会先发 CORS 预检），
+  // 从源头挡住"简单请求"形态的 CSRF。
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
   let body;
   try {
     body = await readJSONBody(req);
@@ -474,18 +535,8 @@ async function handleRename(req, res) {
   }
 
   const source = path.resolve(sourceInput);
-  if (!ROOTS.some((r) => isUnder(source, r)) || isBlocked(source)) {
+  if (!ROOTS.some((r) => isUnder(source, r))) {
     return sendJSON(res, 403, { error: '路径不在允许范围内' });
-  }
-  const sourceParent = path.dirname(source);
-  let parent;
-  try {
-    parent = await resolveSafe(sourceParent);
-  } catch (e) {
-    return sendJSON(res, e.code, { error: e.message });
-  }
-  if (!parent || parent !== sourceParent) {
-    return sendJSON(res, 403, { error: '父目录不在允许范围内' });
   }
 
   let sourceStat;
@@ -500,22 +551,116 @@ async function handleRename(req, res) {
     return sendJSON(res, 400, { error: '不支持重命名符号链接' });
   }
 
+  // APFS 默认大小写不敏感：请求里的路径大小写可能与磁盘上的真实大小写不同。
+  // 屏蔽名单按绝对路径做字符串比较，必须用 realpath 规范化后的路径判断，
+  // 否则 ~/Library/keychains 这类大小写变体可以绕过屏蔽名单。
+  let sourceReal;
+  try {
+    sourceReal = await withTimeout(fsp.realpath(source), 8000, '解析路径');
+  } catch (e) {
+    if (e.code === 'EPERM' || e.code === 'EACCES') {
+      return sendJSON(res, 403, { error: '权限受限' });
+    }
+    return sendJSON(res, e.code === 504 ? 504 : 404, {
+      error: e.code === 504 ? e.message : '文件或文件夹不存在',
+    });
+  }
+  if (!ROOTS.some((r) => isUnder(sourceReal, r)) || isBlocked(sourceReal)) {
+    return sendJSON(res, 403, { error: '路径不在允许范围内' });
+  }
+  // 改名会让子树整体换到新的绝对路径，屏蔽目录可能因此脱离屏蔽范围
+  if (containsBlocked(sourceReal)) {
+    return sendJSON(res, 403, { error: '该目录包含受保护内容，不支持重命名' });
+  }
+
+  const sourceParent = path.dirname(source);
+  let parent;
+  try {
+    parent = await resolveSafe(sourceParent);
+  } catch (e) {
+    return sendJSON(res, e.code, { error: e.message });
+  }
+  if (!parent || parent !== sourceParent) {
+    return sendJSON(res, 403, { error: '父目录不在允许范围内' });
+  }
+
   const target = path.join(parent, nextName);
-  if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) {
+  if (target === source) {
+    return sendJSON(res, 400, { error: '新名称与原名称相同' });
+  }
+  if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target) || containsBlocked(target)) {
     return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
   }
+  let caseOnlyRename = false;
   try {
-    await withTimeout(fsp.lstat(target), 8000, '检查目标');
-    return sendJSON(res, 409, { error: '同名文件或文件夹已存在' });
+    const targetStat = await withTimeout(fsp.lstat(target), 8000, '检查目标');
+    // APFS 默认大小写不敏感：只改大小写时会命中自身，此时不算同名冲突。
+    // 仅凭 inode 相同不够——两个硬链接也是同一 inode，需同时满足"名字仅大小写不同"。
+    const sameInode = targetStat.dev === sourceStat.dev && targetStat.ino === sourceStat.ino;
+    caseOnlyRename = sameInode &&
+      path.basename(sourceReal).toLowerCase() === path.basename(target).toLowerCase();
+    if (!caseOnlyRename) {
+      return sendJSON(res, 409, { error: '同名文件或文件夹已存在' });
+    }
   } catch (e) {
     if (e.code === 504) return sendJSON(res, 504, { error: e.message });
     if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查目标路径' });
   }
 
   try {
-    await withTimeout(fsp.rename(source, target), 15000, '重命名');
+    if (caseOnlyRename) {
+      // POSIX 规定"同一文件改名"是空操作，大小写改名需经中转两步完成。
+      // 中转目录用 mkdtemp 保证唯一：固定名字的中转文件在并发下会互相覆盖，导致数据丢失。
+      let tempDir;
+      try {
+        tempDir = await fsp.mkdtemp(path.join(parent, '.fb-rename-'));
+      } catch (err) {
+        return sendJSON(res, 500, { error: '重命名失败：' + err.message });
+      }
+      const staged = path.join(tempDir, 'staged');
+      try {
+        await withTimeout(fsp.rename(sourceReal, staged), 15000, '重命名');
+        await withTimeout(fsp.rename(staged, target), 15000, '重命名');
+      } catch (err) {
+        try {
+          await fsp.rename(staged, sourceReal);
+        } catch (rollbackErr) {
+          // 回滚失败：如实告知文件当前的实际位置，不能静默吞掉
+          console.error(`[fb] 重命名回滚失败，文件可能停留在 ${staged}: ${rollbackErr.message}`);
+          await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+          return sendJSON(res, 500, { error: `重命名失败，文件暂时位于 ${staged}` });
+        }
+        await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
+      await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    } else if (sourceStat.isFile()) {
+      // 先用 link 独占创建目标（目标已存在会 EEXIST），再删除源。
+      // 直接 rename 会静默覆盖同名文件，与"不支持覆盖"的说法不符。
+      let linked = false;
+      try {
+        await withTimeout(fsp.link(sourceReal, target), 15000, '重命名');
+        linked = true;
+      } catch (err) {
+        // 文件系统不支持硬链接时退回 rename
+        if (!['EPERM', 'EXDEV', 'ENOTSUP', 'EMLINK'].includes(err.code)) throw err;
+      }
+      if (linked) {
+        try {
+          await withTimeout(fsp.unlink(sourceReal), 15000, '重命名');
+        } catch (err) {
+          await fsp.unlink(target).catch(() => {});  // 回滚，避免留下两份
+          throw err;
+        }
+      } else {
+        await withTimeout(fsp.rename(sourceReal, target), 15000, '重命名');
+      }
+    } else {
+      await withTimeout(fsp.rename(sourceReal, target), 15000, '重命名');
+    }
   } catch (e) {
     if (e.code === 504) return sendJSON(res, 504, { error: e.message });
+    if (e.code === 'EEXIST') return sendJSON(res, 409, { error: '同名文件或文件夹已存在' });
     if (e.code === 'EACCES' || e.code === 'EPERM') {
       return sendJSON(res, 403, { error: '没有重命名权限' });
     }
@@ -525,7 +670,7 @@ async function handleRename(req, res) {
 
   return sendJSON(res, 200, {
     ok: true,
-    oldPath: source,
+    oldPath: sourceReal,
     path: target,
     name: nextName,
     isDir: sourceStat.isDirectory(),
@@ -681,7 +826,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 文件读取仅允许 GET/HEAD；令牌轮换和重命名是受鉴权保护的 POST 接口
+  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录与上传是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
   const isRenameEndpoint = urlObj.pathname === '/api/rename';
   const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
@@ -690,10 +835,6 @@ const server = http.createServer(async (req, res) => {
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('不支持该操作');
-  }
-  if (isWriteEndpoint && req.method !== 'POST') {
-    res.writeHead(405, { 'Allow': 'POST' });
-    return res.end('method not allowed');
   }
 
   // 静态资源
@@ -708,6 +849,17 @@ const server = http.createServer(async (req, res) => {
       return res.end('<meta charset="utf-8"><h3>需要访问密钥</h3><p>请使用带 ?k=密钥 的链接访问。</p>');
     }
     return sendJSON(res, 401, { error: '需要访问密钥' });
+  }
+
+  // 写接口的方法校验放在鉴权之后，避免未授权者通过 405 探测写接口是否存在
+  if (isWriteEndpoint && req.method !== 'POST') {
+    res.writeHead(405, { 'Allow': 'POST' });
+    return res.end('method not allowed');
+  }
+
+  // 写操作不接受仅来自 Cookie 的凭据：Cookie 由浏览器自动携带，跨站表单即可触发
+  if (isWriteEndpoint && !hasExplicitCredential(req, urlObj)) {
+    return sendJSON(res, 403, { error: '写操作需要显式提供访问令牌' });
   }
 
   // 首页：下发带密钥的入口
@@ -736,6 +888,10 @@ const server = http.createServer(async (req, res) => {
 
   // 轮换令牌：需携带当前有效令牌
   if (urlObj.pathname === '/api/token') {
+    // 同样只接受 application/json，挡住跨站"简单请求"形态
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+      return sendJSON(res, 415, { error: '只接受 application/json' });
+    }
     let body;
     try {
       body = await readJSONBody(req);

@@ -36,7 +36,7 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const child = spawn(process.execPath, [require.resolve('../server')], {
     env: { ...process.env, FB_TOKEN: token, PORT: '0', HOST: '127.0.0.1',
       FB_BASE_PATH: '/remote', FB_ROOTS: root, FB_STATE_DIR: path.join(tmp, 'state'),
-      FB_TOKEN_ALIASES: 'simon1' },
+      FB_TOKEN_ALIASES: 'simon1', FB_MAX_UPLOAD_BYTES: '4096' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const exited = once(child, 'exit');
@@ -147,6 +147,112 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 403);
   });
 
+  await t.test('rename rejects cross-site content types and keeps write endpoints hidden', async () => {
+    const caseFile = path.join(dir, 'case.txt');
+    await fs.writeFile(caseFile, 'case');
+
+    // 只改大小写应成功（APFS 默认大小写不敏感，不能被当成同名冲突）
+    let res = await fetch(`${url}api/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ path: caseFile, name: 'Case.TXT' }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(await fs.readFile(path.join(dir, 'Case.TXT'), 'utf8'), 'case');
+
+    // 跨站"简单请求"形态（text/plain）必须被拒
+    res = await fetch(`${url}api/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', ...headers },
+      body: JSON.stringify({ path: path.join(dir, 'Case.TXT'), name: 'x.txt' }),
+    });
+    assert.equal(res.status, 415);
+
+    // 未鉴权时不应泄露写接口存在：应为 401 而不是 405
+    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload']) {
+      assert.equal((await fetch(`${url}${endpoint}`)).status, 401, endpoint);
+      assert.equal((await fetch(`${url}${endpoint}`, { method: 'GET' })).status, 401, endpoint);
+    }
+  });
+
+  await t.test('concurrent case-only renames do not lose data', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `case-${i}.txt`);
+    for (const name of names) await fs.writeFile(path.join(dir, name), `data-${name}`);
+    const upper = names.map((n) => n.toUpperCase());
+
+    const results = await Promise.all(names.map((name, i) => fetch(`${url}api/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ path: path.join(dir, name), name: upper[i] }),
+    })));
+    assert.ok(results.every((r) => r.status === 200), '所有大小写改名都应成功');
+
+    // 并发下中转名若冲突会互相覆盖，导致文件丢失或内容串号
+    const remaining = await fs.readdir(dir);
+    for (const name of upper) {
+      assert.ok(remaining.includes(name), `${name} 应存在`);
+      assert.equal(await fs.readFile(path.join(dir, name), 'utf8'), `data-${name.toLowerCase()}`);
+    }
+    assert.deepEqual(remaining.filter((n) => n.startsWith('.fb-rename-')), []);
+  });
+
+  await t.test('a hard link is not mistaken for a case-only rename', async () => {
+    const a = path.join(dir, 'hard-a.txt');
+    const b = path.join(dir, 'hard-b.txt');
+    await fs.writeFile(a, 'hard');
+    await fs.link(a, b);
+    const res = await fetch(`${url}api/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ path: a, name: 'hard-b.txt' }),
+    });
+    assert.equal(res.status, 409);
+    assert.equal(await fs.readFile(a, 'utf8'), 'hard');
+    assert.equal(await fs.readFile(b, 'utf8'), 'hard');
+  });
+
+  await t.test('write endpoints reject cookie-only credentials', async () => {
+    // Cookie 会被浏览器自动带上，跨站表单即可触发写操作
+    const cookieOnly = { Cookie: `fbk=${token}` };
+    const res = await fetch(`${url}api/mkdir?p=${encodeURIComponent(path.join(root, 'CookieDir'))}`, {
+      method: 'POST', headers: cookieOnly,
+    });
+    assert.equal(res.status, 403);
+    await assert.rejects(fs.stat(path.join(root, 'CookieDir')));
+
+    // Cookie 有效但显式凭据是伪造值时同样拒绝：显式凭据必须本身有效
+    const bogus = await fetch(`${url}api/mkdir?p=${encodeURIComponent(path.join(root, 'CookieDir2'))}`, {
+      method: 'POST', headers: { ...cookieOnly, 'X-FB-Token': 'not-a-real-token' },
+    });
+    assert.equal(bogus.status, 403);
+    await assert.rejects(fs.stat(path.join(root, 'CookieDir2')));
+
+    const bogusQuery = await fetch(`${url}api/mkdir?p=${encodeURIComponent(path.join(root, 'CookieDir3'))}&k=bogus`, {
+      method: 'POST', headers: cookieOnly,
+    });
+    assert.equal(bogusQuery.status, 403);
+    await assert.rejects(fs.stat(path.join(root, 'CookieDir3')));
+  });
+
+  await t.test('upload rejects files above the size limit', async () => {
+    // 服务以 FB_MAX_UPLOAD_BYTES=4096 启动
+    const big = path.join(uploadDir, 'too-big.bin');
+    await fs.mkdir(uploadDir, { recursive: true });
+    let res = await fetch(`${url}api/upload?p=${encodeURIComponent(big)}`, {
+      method: 'POST', headers, body: Buffer.alloc(8192, 1),
+    });
+    assert.equal(res.status, 413);
+    await assert.rejects(fs.stat(big));
+
+    // 未超限的上传仍然可用
+    const small = path.join(uploadDir, 'small.bin');
+    res = await fetch(`${url}api/upload?p=${encodeURIComponent(small)}`, {
+      method: 'POST', headers, body: Buffer.alloc(1024, 2),
+    });
+    assert.equal(res.status, 201);
+    assert.equal((await fs.stat(small)).size, 1024);
+  });
+
   await t.test('upload is authenticated, scoped, atomic, and does not overwrite', async () => {
     const targetFile = path.join(uploadDir, 'api.txt');
     const mkdirPath = `${url}api/mkdir?p=${encodeURIComponent(uploadDir)}`;
@@ -224,5 +330,68 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(await fs.readFile(path.join(target, 'local-upload', 'nested', 'child.txt'), 'utf8'), 'nested upload');
     const emptyStat = await fs.stat(path.join(target, 'local-upload', 'nested', 'empty'));
     assert.equal(emptyStat.isDirectory(), true);
+  });
+});
+
+test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) => {
+  // 用临时 HOME 启动，使屏蔽名单（~/.ssh、~/Library/Keychains 等）落在测试目录内
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'remote-file-block-')));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, 'home');
+  const keychains = path.join(home, 'Library', 'Keychains');
+  await fs.mkdir(keychains, { recursive: true });
+  await fs.writeFile(path.join(keychains, 'login.keychain-db'), 'KEYCHAIN-SECRET');
+  await fs.mkdir(path.join(home, '.ssh'), { recursive: true });
+  await fs.writeFile(path.join(home, '.ssh', 'id_rsa'), 'SSH-SECRET');
+  const token = 'blocklist-test-credential';
+  const child = spawn(process.execPath, [require.resolve('../server')], {
+    env: { ...process.env, HOME: home, FB_TOKEN: token, PORT: '0', HOST: '127.0.0.1',
+      FB_ROOTS: home, FB_STATE_DIR: path.join(tmp, 'state') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
+  const lines = readline.createInterface({ input: child.stdout });
+  const [startup] = await once(lines, 'line');
+  const url = startup.match(/http:\/\/127\.0\.0\.1:\d+\//)[0];
+  const headers = { 'X-FB-Token': token, 'Content-Type': 'application/json' };
+  const rename = (body) => fetch(`${url}api/rename`, {
+    method: 'POST', headers, body: JSON.stringify(body),
+  });
+
+  await t.test('blocked descendants stay unreachable before and after a rename attempt', async () => {
+    const before = await fetch(`${url}api/list?p=${encodeURIComponent(keychains)}`, { headers });
+    assert.equal(before.status, 403);
+
+    // 把含有屏蔽子目录的 Library 整体改名必须被拒
+    const res = await rename({ path: path.join(home, 'Library'), name: 'Lib' });
+    assert.equal(res.status, 403);
+    assert.match((await res.json()).error, /受保护内容/);
+
+    // 屏蔽目录仍然屏蔽，密钥串内容不得泄漏
+    await fs.access(path.join(home, 'Library'));
+    const after = await fetch(`${url}api/list?p=${encodeURIComponent(keychains)}`, { headers });
+    assert.equal(after.status, 403);
+    const download = await fetch(`${url}f?p=${encodeURIComponent(path.join(keychains, 'login.keychain-db'))}`, { headers });
+    assert.equal(download.status, 403);
+    assert.doesNotMatch(await download.text(), /KEYCHAIN-SECRET/);
+  });
+
+  await t.test('case variants of a blocked path cannot be renamed either', async () => {
+    // APFS 大小写不敏感：屏蔽名单按绝对路径比较，必须挡住大小写变体
+    const variants = [
+      path.join(home, 'Library', 'keychains'),      // Keychains 的小写变体
+      path.join(home, 'library'),                   // Library 的小写变体
+      path.join(home, '.SSH'),                      // .ssh 的大写变体
+      path.join(home, 'Library', 'Keychains'),
+    ];
+    for (const variant of variants) {
+      const res = await rename({ path: variant, name: `escaped-${path.basename(variant)}` });
+      assert.equal(res.status, 403, `${variant} 应被拒绝`);
+    }
+    // 屏蔽目录必须原封不动
+    await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
+    await fs.access(path.join(home, '.ssh', 'id_rsa'));
+    assert.deepEqual((await fs.readdir(home)).sort(), ['.ssh', 'Library']);
   });
 });
