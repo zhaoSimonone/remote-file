@@ -11,3 +11,6 @@ token
 
 # 系统
 .DS_Store
+
+# 工具的项目记忆目录，不应进版本库
+.workbuddy/
