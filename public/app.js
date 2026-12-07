@@ -1,4 +1,4 @@
-/* 远端文件浏览器 - 文件浏览与安全重命名 */
+/* 远端文件浏览器 - 文件浏览与受保护文件操作 */
 (function () {
   'use strict';
 
@@ -19,7 +19,8 @@
 
   const state = {
     path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
-    selectedPath: null, renameEntry: null, videoCache: new Map(), activeVideoKey: null,
+    selectedPath: null, selectedEntries: new Map(), renameEntry: null,
+    videoCache: new Map(), activeVideoKey: null,
   };
 
   const kindLabel = (e) => {
@@ -155,11 +156,13 @@
     const dirs = state.entries.filter((e) => e.isDir).length;
     const files = state.entries.length - dirs;
     $('#status').textContent =
-      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 可重命名，无法移动或删除`;
+      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 已选 ${state.selectedEntries.size} 项`;
+    updateSelectionControls();
   }
 
   function renderListHead() {
     const head = el('div', 'row head');
+    head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', '名称'));
     head.appendChild(el('div', 'head-label', '修改日期'));
@@ -172,7 +175,21 @@
   function renderEntryRow(e) {
     const row = el('div', `row${e.isDir ? ' directory' : ''}`);
     row.dataset.path = e.path;
-    row.classList.toggle('selected', state.selectedPath === e.path);
+    row.classList.toggle('selected', state.selectedPath === e.path || state.selectedEntries.has(e.path));
+    const select = el('input', 'row-select');
+    select.type = 'checkbox';
+    select.checked = state.selectedEntries.has(e.path);
+    select.title = `选择 ${e.name}`;
+    select.setAttribute('aria-label', `选择 ${e.name}`);
+    select.onclick = (ev) => {
+      ev.stopPropagation();
+      if (select.checked) state.selectedEntries.set(e.path, e);
+      else state.selectedEntries.delete(e.path);
+      row.classList.toggle('selected', select.checked || state.selectedPath === e.path);
+      updateSelectionControls();
+      updateStatus();
+    };
+    row.appendChild(select);
     row.appendChild(el('span', `ico ${e.isDir ? 'folder' : e.kind || 'file'}`, ''));
     const name = el('div', 'name');
     if (e.isDir) name.appendChild(el('span', 'folder-chevron', '›'));
@@ -221,6 +238,20 @@
       });
     };
     return row;
+  }
+
+  function updateStatus() {
+    const dirs = state.entries.filter((e) => e.isDir).length;
+    const files = state.entries.length - dirs;
+    $('#status').textContent =
+      `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件） · 已选 ${state.selectedEntries.size} 项`;
+  }
+
+  function updateSelectionControls() {
+    const button = $('#moveSelected');
+    const count = state.selectedEntries.size;
+    button.disabled = count === 0;
+    button.textContent = count ? `移动（${count}）` : '移动';
   }
 
   /* ---------- 目录树 ---------- */
@@ -303,7 +334,7 @@
       state.selectedPath = null;
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
-      $('#hostTag').textContent = `可重命名 · 无法移动或删除文件 · ${state.home}`;
+      $('#hostTag').textContent = `可重命名、创建文件夹和移动文件 · 无法删除文件 · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
       markActiveQuick(state.path);
@@ -312,6 +343,116 @@
     } catch (err) {
       $('#status').textContent = '打开失败：' + err.message;
     }
+  }
+
+  /* ---------- 新建文件夹 ---------- */
+  function openFolder() {
+    if (!state.path) return;
+    $('#folderInput').value = '';
+    $('#folderMeta').textContent = `将在当前目录下创建：${state.path}`;
+    $('#folderModal').classList.remove('hidden');
+    $('#folderInput').focus();
+  }
+
+  function closeFolder() {
+    $('#folderModal').classList.add('hidden');
+  }
+
+  async function saveFolder() {
+    const name = $('#folderInput').value;
+    if (!name.trim()) {
+      toast('文件夹名称不能为空');
+      return;
+    }
+    if (name !== name.trim() || name === '.' || name === '..' || /[\/\\\0]/.test(name)) {
+      toast('文件夹名称只能是当前目录中的单个名称');
+      return;
+    }
+    const target = `${state.path}/${name}`;
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/mkdir?p=${encodeURIComponent(target)}&k=${encodeURIComponent(TOKEN)}`, {
+        method: 'POST',
+        headers: { 'X-FB-Token': TOKEN },
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('创建失败：' + e.message);
+      return;
+    }
+    if (!res.ok) {
+      toast('创建失败：' + (body.error || res.status));
+      return;
+    }
+    closeFolder();
+    toast(`已创建文件夹：${name}`);
+    navigate(state.path);
+  }
+
+  /* ---------- 移动 ---------- */
+  function openMove() {
+    const entries = [...state.selectedEntries.values()];
+    if (!entries.length) {
+      toast('请先选择要移动的条目');
+      return;
+    }
+    $('#moveCount').textContent = `已选择 ${entries.length} 项`;
+    const list = $('#moveList');
+    list.innerHTML = '';
+    entries.forEach((entry) => {
+      const item = el('div', 'move-item');
+      item.appendChild(el('span', `ico ${entry.isDir ? 'folder' : entry.kind || 'file'}`, ''));
+      item.appendChild(el('span', '', entry.path));
+      list.appendChild(item);
+    });
+    $('#moveInput').value = state.path || state.home;
+    $('#moveModal').classList.remove('hidden');
+    $('#moveInput').focus();
+    $('#moveInput').select();
+  }
+
+  function closeMove() {
+    $('#moveModal').classList.add('hidden');
+  }
+
+  async function saveMove() {
+    const paths = [...state.selectedEntries.keys()];
+    const destination = $('#moveInput').value.trim();
+    if (!paths.length) {
+      closeMove();
+      return;
+    }
+    if (!destination) {
+      toast('目标文件夹不能为空');
+      return;
+    }
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/move`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ paths, destination }),
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('移动失败：' + e.message);
+      return;
+    }
+    if (!res.ok) {
+      const detail = body.moved?.length ? `（已移动 ${body.moved.length} 项）` : '';
+      toast('移动失败：' + (body.error || res.status) + detail);
+      if (body.moved?.length) {
+        body.moved.forEach((item) => state.selectedEntries.delete(item.source));
+        await navigate(state.path || state.home);
+      }
+      return;
+    }
+    body.moved.forEach((item) => state.selectedEntries.delete(item.source));
+    closeMove();
+    toast(`已移动 ${body.moved.length} 项`);
+    navigate(state.path || state.home);
   }
 
   /* ---------- 重命名 ---------- */
@@ -518,6 +659,14 @@
   $('#renameClose').onclick = closeRename;
   $('#renameCancel').onclick = closeRename;
   $('#renameSave').onclick = saveRename;
+  $('#newFolder').onclick = openFolder;
+  $('#folderClose').onclick = closeFolder;
+  $('#folderCancel').onclick = closeFolder;
+  $('#folderSave').onclick = saveFolder;
+  $('#moveSelected').onclick = openMove;
+  $('#moveClose').onclick = closeMove;
+  $('#moveCancel').onclick = closeMove;
+  $('#moveSave').onclick = saveMove;
   $('#copyLink').onclick = async () => {
     copyText($('#linkInput').value, '已复制访问地址');
   };
@@ -528,6 +677,14 @@
   $('#renameInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') saveRename();
     if (ev.key === 'Escape') closeRename();
+  });
+  $('#folderInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveFolder();
+    if (ev.key === 'Escape') closeFolder();
+  });
+  $('#moveInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveMove();
+    if (ev.key === 'Escape') closeMove();
   });
   $('#refresh').onclick = () => state.path && navigate(state.path);
   $('#copyPath').onclick = () => copyText(state.path);
@@ -540,6 +697,8 @@
     if (ev.key === 'Escape') {
       if (!$('#settings').classList.contains('hidden')) closeSettings();
       else if (!$('#renameModal').classList.contains('hidden')) closeRename();
+      else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
+      else if (!$('#moveModal').classList.contains('hidden')) closeMove();
       else closePreview();
     }
   });

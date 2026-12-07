@@ -2,7 +2,7 @@
 'use strict';
 /**
  * Web File Browser
- * - 文件浏览为只读，另提供受保护的同目录重命名接口
+ * - 文件浏览为只读，另提供受保护的重命名、创建目录和移动接口
  * - 目录树 + 面包屑 + 文件预览（图片/视频/音频/文本/PDF）
  * - 视频走 HTTP Range，支持拖动进度条
  * - 令牌鉴权 + 路径白名单 + 敏感目录屏蔽
@@ -355,6 +355,36 @@ async function resolveUploadTarget(input) {
   return { target, parent, existing };
 }
 
+async function resolveSafeEntry(input) {
+  const target = normalizePathInput(input);
+  if (!target || !ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) {
+    throw Object.assign(new Error('路径不在允许范围内'), { code: 403 });
+  }
+
+  let stat;
+  try {
+    stat = await withTimeout(fsp.lstat(target), 8000, '读取属性');
+  } catch (e) {
+    if (e.code === 504) throw e;
+    if (e.code === 'ENOENT') {
+      throw Object.assign(new Error('文件或文件夹不存在'), { code: 404 });
+    }
+    if (e.code === 'EACCES' || e.code === 'EPERM') {
+      throw Object.assign(new Error('权限受限'), { code: 403 });
+    }
+    throw Object.assign(new Error('无法读取路径'), { code: 403 });
+  }
+  if (stat.isSymbolicLink()) {
+    throw Object.assign(new Error('不支持操作符号链接'), { code: 400 });
+  }
+
+  const safeTarget = await resolveSafe(target);
+  if (!safeTarget || safeTarget !== target) {
+    throw Object.assign(new Error('路径不在允许范围内'), { code: 403 });
+  }
+  return { path: target, stat };
+}
+
 async function handleMkdir(urlObj, res) {
   const input = urlObj.searchParams.get('p');
   if (!input) return sendJSON(res, 400, { error: '缺少目标目录路径' });
@@ -403,6 +433,102 @@ async function handleMkdir(urlObj, res) {
     return sendJSON(res, 403, { error: '目标目录不在允许范围内' });
   }
   return sendJSON(res, 200, { ok: true, path: target });
+}
+
+async function handleMove(req, res) {
+  let body;
+  try {
+    body = await readJSONBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+
+  const rawPaths = Array.isArray(body.paths)
+    ? body.paths
+    : typeof body.path === 'string' ? [body.path] : [];
+  const destinationInput = typeof body.destination === 'string' ? body.destination : '';
+  if (!rawPaths.length || rawPaths.some((item) => typeof item !== 'string') || !destinationInput) {
+    return sendJSON(res, 400, { error: '缺少待移动路径或目标目录' });
+  }
+  if (rawPaths.length > 100) {
+    return sendJSON(res, 400, { error: '一次最多移动 100 个条目' });
+  }
+
+  const uniqueInputs = [...new Set(rawPaths)];
+  if (uniqueInputs.length !== rawPaths.length) {
+    return sendJSON(res, 400, { error: '待移动路径不能重复' });
+  }
+
+  let destination;
+  try {
+    destination = await resolveSafeEntry(destinationInput);
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+  if (!destination.stat.isDirectory()) {
+    return sendJSON(res, 400, { error: '目标路径不是目录' });
+  }
+
+  const sources = [];
+  try {
+    for (const input of uniqueInputs) sources.push(await resolveSafeEntry(input));
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+
+  if (sources.some(({ path: source }) => ROOTS.includes(source))) {
+    return sendJSON(res, 403, { error: '不能移动允许的根目录' });
+  }
+  for (let i = 0; i < sources.length; i += 1) {
+    for (let j = i + 1; j < sources.length; j += 1) {
+      if (sources[i].stat.isDirectory() && isUnder(sources[j].path, sources[i].path)) {
+        return sendJSON(res, 400, { error: '待移动目录不能包含另一个待移动条目' });
+      }
+      if (sources[j].stat.isDirectory() && isUnder(sources[i].path, sources[j].path)) {
+        return sendJSON(res, 400, { error: '待移动目录不能包含另一个待移动条目' });
+      }
+    }
+  }
+
+  const moves = [];
+  const targets = new Set();
+  for (const source of sources) {
+    if (source.stat.isDirectory() && isUnder(destination.path, source.path)) {
+      return sendJSON(res, 400, { error: '不能把文件夹移动到自身或其子目录中' });
+    }
+    const target = path.join(destination.path, path.basename(source.path));
+    if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target)) {
+      return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+    }
+    if (targets.has(target)) {
+      return sendJSON(res, 409, { error: '移动目标名称重复' });
+    }
+    targets.add(target);
+    try {
+      await withTimeout(fsp.lstat(target), 8000, '检查目标');
+      return sendJSON(res, 409, { error: `目标已存在：${path.basename(target)}` });
+    } catch (e) {
+      if (e.code === 504) return sendJSON(res, 504, { error: e.message });
+      if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查移动目标' });
+    }
+    moves.push({ source: source.path, target });
+  }
+
+  const moved = [];
+  try {
+    for (const item of moves) {
+      await withTimeout(fsp.rename(item.source, item.target), 15000, '移动');
+      moved.push(item);
+    }
+  } catch (e) {
+    return sendJSON(res, e.code === 504 ? 504 : 500, {
+      error: e.code === 504 ? e.message : '移动失败：' + e.message,
+      moved,
+    });
+  }
+
+  return sendJSON(res, 200, { ok: true, destination: destination.path, moved });
 }
 
 async function handleUpload(req, urlObj, res) {
@@ -826,12 +952,14 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录与上传是受鉴权保护的 POST 接口
+  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录、移动与上传是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
   const isRenameEndpoint = urlObj.pathname === '/api/rename';
   const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
+  const isMoveEndpoint = urlObj.pathname === '/api/move';
   const isUploadEndpoint = urlObj.pathname === '/api/upload';
-  const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint || isUploadEndpoint;
+  const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint ||
+    isMoveEndpoint || isUploadEndpoint;
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('不支持该操作');
@@ -917,6 +1045,7 @@ const server = http.createServer(async (req, res) => {
 
   if (urlObj.pathname === '/api/rename') return handleRename(req, res);
   if (urlObj.pathname === '/api/mkdir') return handleMkdir(urlObj, res);
+  if (urlObj.pathname === '/api/move') return handleMove(req, res);
   if (urlObj.pathname === '/api/upload') return handleUpload(req, urlObj, res);
   if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
   if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);

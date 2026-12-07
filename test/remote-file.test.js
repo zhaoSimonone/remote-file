@@ -22,8 +22,16 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const uploadDir = path.join(root, 'Uploads');
   const localUploadDir = path.join(tmp, 'local-upload');
   const localSingleFile = path.join(tmp, 'single-upload.txt');
+  const moveSource = path.join(root, 'Move Source');
+  const moveTarget = path.join(root, 'Move Target');
+  const moveFileA = path.join(moveSource, 'move-a.txt');
+  const moveFileB = path.join(dir, 'move-b.txt');
   await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(moveSource);
+  await fs.mkdir(moveTarget);
   await fs.writeFile(file, 'sample');
+  await fs.writeFile(moveFileA, 'move a');
+  await fs.writeFile(moveFileB, 'move b');
   await fs.mkdir(renameDir);
   await fs.writeFile(renameFile, 'rename me');
   await fs.mkdir(path.join(localUploadDir, 'nested', 'empty'), { recursive: true });
@@ -56,9 +64,11 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   await t.test('list starts at the configured root; hidden option is consistent', async () => {
     const list = JSON.parse(await cli('ls', '--json'));
     assert.equal(list.path, root);
-    assert.deepEqual(list.entries.map((e) => e.name), ['Documents', 'Rename Me']);
+    assert.deepEqual(list.entries.map((e) => e.name), ['Documents', 'Move Source', 'Move Target', 'Rename Me']);
     const all = JSON.parse(await cli('ls', '--all', '--json'));
-    assert.deepEqual(all.entries.map((e) => e.name), ['Documents', 'Rename Me', '.notes']);
+    assert.deepEqual(all.entries.map((e) => e.name), [
+      'Documents', 'Move Source', 'Move Target', 'Rename Me', '.notes',
+    ]);
   });
   await t.test('tree depth is identical in text and JSON', async () => {
     assert.equal(await cli('tree', '--depth', '0'), `${root}\n`);
@@ -316,6 +326,45 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     await assert.rejects(fs.access(interrupted));
     const leftovers = (await fs.readdir(uploadDir)).filter((name) => name.includes('.remote-file-upload-'));
     assert.deepEqual(leftovers, []);
+  });
+
+  await t.test('move is authenticated, cross-directory, and does not overwrite', async () => {
+    const move = (body, options = {}) => fetch(`${url}api/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+
+    assert.equal((await move({ paths: [moveFileA], destination: moveTarget })).status, 401);
+
+    let res = await move({ paths: [moveFileA, moveFileB], destination: moveTarget }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      destination: moveTarget,
+      moved: [
+        { source: moveFileA, target: path.join(moveTarget, 'move-a.txt') },
+        { source: moveFileB, target: path.join(moveTarget, 'move-b.txt') },
+      ],
+    });
+    assert.equal(await fs.readFile(path.join(moveTarget, 'move-a.txt'), 'utf8'), 'move a');
+    assert.equal(await fs.readFile(path.join(moveTarget, 'move-b.txt'), 'utf8'), 'move b');
+
+    await fs.writeFile(path.join(moveTarget, path.basename(file)), 'existing');
+    res = await move({ paths: [file], destination: moveTarget }, { headers });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /目标已存在/);
+
+    res = await move({ paths: [root], destination: moveTarget }, { headers });
+    assert.equal(res.status, 403);
+
+    await fs.mkdir(path.join(moveTarget, 'nested'));
+    res = await move({ paths: [moveTarget], destination: path.join(moveTarget, 'nested') }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /自身或其子目录/);
+
+    res = await move({ paths: [path.join(tmp, 'outside.txt')], destination: moveTarget }, { headers });
+    assert.equal(res.status, 403);
   });
 
   await t.test('CLI uploads files and folders recursively', async () => {
