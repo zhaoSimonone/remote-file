@@ -275,9 +275,10 @@ location /remote/ {
    FB_REMOTE_PORT=18787
    FB_ROOTS="$HOME/Desktop"
    FB_TOKEN_ALIASES=""
+   FB_PUBLIC_URL="https://remote.example.com"
    ```
 
-   `FB_KEY` 填私钥的实际路径，不填私钥内容。`FB_ROOTS` 只列需要共享的目录，多个目录用冒号分隔。若需沿用 `?k=` 别名链接，在被访问电脑上填写原有的保密别名；别名已公开则应换新。留空时使用被访问电脑自己的主令牌。
+   `FB_KEY` 填私钥的实际路径，不填私钥内容。`FB_ROOTS` 只列需要共享的目录，多个目录用冒号分隔。若需沿用 `?k=` 别名链接，在被访问电脑上填写原有的保密别名；别名已公开则应换新。留空时使用被访问电脑自己的主令牌。`FB_PUBLIC_URL` 可留空；填了之后部署脚本会在隧道建立后额外做一次公网探测，确认整条链路（反向隧道 → Nginx → 应用）确实通。
 
 2. **释放其他被访问电脑的已有隧道（仅当端口已被占用）。** 如果中转服务器的 `18787` 端口当前仍被另一台被访问电脑占用，在那台电脑上执行以下命令。若没有其他电脑使用该端口，则不要执行这一步。
 
@@ -285,9 +286,9 @@ location /remote/ {
    launchctl bootout "gui/$(id -u)/com.remote-file.tunnel" 2>/dev/null || true
    ```
 
-3. **被访问电脑 M4 Pro：启动并验证。** 在 `remote-file` 仓库根目录运行 `bash deploy/install.sh`。然后在访问电脑 M3 的浏览器打开 `https://remote.example.com/?k=<令牌或别名>`（替换域名和凭据），确认能看到一个仅存在于 M4 Pro 共享目录里的文件。仅能打开首页不代表连接到了正确的电脑。
+3. **被访问电脑 M4 Pro：启动并验证。** 在 `remote-file` 仓库根目录运行 `bash deploy/install.sh`。脚本会等待本地服务与反向隧道真正就绪后才返回，隧道不通会直接报错退出而不是"看起来部署成功"。然后在访问电脑 M3 的浏览器打开 `https://remote.example.com/?k=<令牌或别名>`（替换域名和凭据），确认能看到一个仅存在于 M4 Pro 共享目录里的文件。仅能打开首页不代表连接到了正确的电脑。
 
-   无法访问时，在 M4 Pro 查看 `~/.filbrowser/server.log` 和 `~/.filbrowser/tunnel.log`。若提示 `remote port forwarding failed`，先确认占用该端口的已有隧道已停止，且 `FB_REMOTE_PORT` 与 Nginx 的上游端口一致。被访问电脑 M4 Pro 需要保持唤醒并联网。
+   无法访问时，在 M4 Pro 查看 `~/.filbrowser/server.log` 和 `~/.filbrowser/tunnel.log`。若提示 `remote port forwarding failed`，说明中转服务器上还留着上一条 SSH 会话在监听 `FB_REMOTE_PORT`（客户端退出后服务端不一定立刻回收该监听套接字），新连接因此绑不上。部署脚本与看门狗都会自动识别并结束这类残留会话：隧道脚本会记录绑定失败计数，看门狗（每 60 秒巡检）发现计数增加且本地确实还没绑上时，就到中转服务器上结束占用端口的会话，保活循环随即重连成功。同时确认 `FB_REMOTE_PORT` 与 Nginx 的上游端口一致。被访问电脑 M4 Pro 需要保持唤醒并联网。
 
 ## 安全边界
 

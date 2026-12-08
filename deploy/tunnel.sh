@@ -17,6 +17,9 @@ USER="${FB_SSH_USER:-root}"
 PORT="${FB_PORT:-8787}"
 REMOTE_PORT="${FB_REMOTE_PORT:-18787}"
 LOG="${FB_LOG:-$STATE_DIR/tunnel.log}"
+ERR_FILE="$STATE_DIR/tunnel.err"
+# 绑定失败计数：供看门狗识别"远端存在残留会话"并触发清理
+PORTBUSY_COUNT="$STATE_DIR/tunnel.portbusy"
 
 mkdir -p "$(dirname "$LOG")"
 
@@ -33,7 +36,19 @@ while true; do
     -o ServerAliveCountMax=3 \
     -o TCPKeepAlive=yes \
     -R "$REMOTE_PORT:127.0.0.1:$PORT" \
-    "$USER@$HOST" >> "$LOG" 2>&1
+    "$USER@$HOST" >>"$LOG" 2>"$ERR_FILE"
+  if [ -s "$ERR_FILE" ]; then
+    sed 's/^/    /' "$ERR_FILE" >> "$LOG"
+    # 远端端口被上一条残留会话占着：留下带时间戳的标记并累加计数，
+    # 看门狗据此到远端清理残留会话，保活循环随后即可重连成功
+    if grep -q "remote port forwarding failed" "$ERR_FILE" 2>/dev/null; then
+      echo "[$(date '+%F %T')] 转发端口被占用（远端存在残留会话）" >> "$LOG"
+      n="$(cat "$PORTBUSY_COUNT" 2>/dev/null || echo 0)"
+      case "$n" in ''|*[!0-9]*) n=0 ;; esac
+      echo $((n + 1)) > "$PORTBUSY_COUNT" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$ERR_FILE"
   echo "[$(date '+%F %T')] 隧道断开，5 秒后重连" >> "$LOG"
   sleep 5
 done
