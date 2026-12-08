@@ -171,28 +171,39 @@
     t._t = setTimeout(() => t.classList.add('hidden'), 2200);
   }
 
+  /* execCommand 兜底：剪贴板 API 不可用或被拒绝时使用，自身不抛错 */
+  function legacyCopy(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { /* 退回失败提示 */ }
+    area.remove();
+    return ok;
+  }
+
   async function copyText(text, successMessage, failMessage) {
     if (!text) {
       toast('当前没有可复制的内容');
       return;
     }
+    const done = () => toast(successMessage || `已复制：${text}`);
+    const fail = () => toast(failMessage || `复制失败，路径：${text}`);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-      } else {
-        const area = document.createElement('textarea');
-        area.value = text;
-        area.setAttribute('readonly', '');
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand('copy');
-        area.remove();
+      } else if (!legacyCopy(text)) {
+        return fail();
       }
-      toast(successMessage || `已复制：${text}`);
+      return done();
     } catch (_) {
-      toast(failMessage || `复制失败，路径：${text}`);
+      // 剪贴板 API 存在但被拒绝（权限策略、受限容器、自动化环境）时，退回 execCommand 再试一次
+      if (legacyCopy(text)) return done();
+      fail();
     }
   }
 
