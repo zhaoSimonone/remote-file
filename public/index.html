@@ -50,6 +50,7 @@
         <div class="crumb-actions">
           <button id="newFolder" class="text-button" title="在当前目录新建文件夹">新建文件夹</button>
           <button id="moveSelected" class="text-button" title="移动已选条目" disabled>移动</button>
+          <button id="deleteSelected" class="text-button danger" title="永久删除已选条目" disabled>删除</button>
           <button id="copyPath" class="text-button" title="复制当前绝对路径">复制路径</button>
           <button id="refresh" class="icon-button" title="刷新" aria-label="刷新">↻</button>
         </div>
@@ -192,6 +193,26 @@
       <div class="modal-foot">
         <button id="moveCancel" class="btn">取消</button>
         <button id="moveSave" class="btn primary">确认移动</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="deleteModal" class="modal hidden">
+    <div class="modal-card move-card">
+      <div class="modal-head">
+        <strong>删除条目</strong>
+        <button id="deleteClose" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <span id="deleteCount">将永久删除 0 项</span>
+          <div id="deleteList" class="move-list"></div>
+          <small>删除是永久性的，无法撤销；文件夹会连同其中的全部内容一起删除。</small>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="deleteCancel" class="btn">取消</button>
+        <button id="deleteSave" class="btn danger">确认删除</button>
       </div>
     </div>
   </div>

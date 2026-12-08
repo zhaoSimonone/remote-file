@@ -573,6 +573,81 @@ async function handleMove(req, res) {
   return sendJSON(res, 200, { ok: true, destination: destination.path, moved });
 }
 
+/* 删除是永久性的，没有回收站可还原，因此沿用移动接口的全部护栏：
+   根目录、含屏蔽子树的目录、符号链接、嵌套选择一律先拒绝，再动磁盘。 */
+async function handleDelete(req, res) {
+  // 与 /api/rename、/api/move 保持一致：只接受 application/json，
+  // 挡住跨站"简单请求"形态的 CSRF
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
+  let body;
+  try {
+    body = await readJSONBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+
+  const rawPaths = Array.isArray(body.paths)
+    ? body.paths
+    : typeof body.path === 'string' ? [body.path] : [];
+  if (!rawPaths.length || rawPaths.some((item) => typeof item !== 'string')) {
+    return sendJSON(res, 400, { error: '缺少待删除路径' });
+  }
+  if (rawPaths.length > 100) {
+    return sendJSON(res, 400, { error: '一次最多删除 100 个条目' });
+  }
+
+  const uniqueInputs = [...new Set(rawPaths)];
+  if (uniqueInputs.length !== rawPaths.length) {
+    return sendJSON(res, 400, { error: '待删除路径不能重复' });
+  }
+
+  const targets = [];
+  try {
+    for (const input of uniqueInputs) targets.push(await resolveSafeEntry(input));
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+
+  if (targets.some(({ path: target }) => ROOTS.includes(target))) {
+    return sendJSON(res, 403, { error: '不能删除允许的根目录' });
+  }
+  // 删掉含屏蔽子树的目录会连带毁掉受保护内容（整个 ~/Library 消失），
+  // 与改名、移动一样按屏蔽名单把关
+  for (const { path: target } of targets) {
+    if (containsBlocked(target)) {
+      return sendJSON(res, 403, { error: '该目录包含受保护内容，不支持删除' });
+    }
+  }
+  for (let i = 0; i < targets.length; i += 1) {
+    for (let j = i + 1; j < targets.length; j += 1) {
+      if (targets[i].stat.isDirectory() && isUnder(targets[j].path, targets[i].path)) {
+        return sendJSON(res, 400, { error: '待删除目录不能包含另一个待删除条目' });
+      }
+      if (targets[j].stat.isDirectory() && isUnder(targets[i].path, targets[j].path)) {
+        return sendJSON(res, 400, { error: '待删除目录不能包含另一个待删除条目' });
+      }
+    }
+  }
+
+  const deleted = [];
+  for (const target of targets) {
+    try {
+      await withTimeout(fsp.rm(target.path, { recursive: true, force: false }), 60000, '删除');
+      deleted.push({ path: target.path, isDir: target.stat.isDirectory() });
+    } catch (e) {
+      return sendJSON(res, e.code === 504 ? 504 : 500, {
+        error: e.code === 504 ? e.message : '删除失败：' + e.message,
+        deleted,
+      });
+    }
+  }
+
+  return sendJSON(res, 200, { ok: true, deleted });
+}
+
 async function handleUpload(req, urlObj, res) {
   const input = urlObj.searchParams.get('p');
   if (!input) return sendJSON(res, 400, { error: '缺少目标文件路径' });
@@ -1040,14 +1115,15 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录、移动与上传是受鉴权保护的 POST 接口
+  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录、移动、上传与删除是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
   const isRenameEndpoint = urlObj.pathname === '/api/rename';
   const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
   const isMoveEndpoint = urlObj.pathname === '/api/move';
   const isUploadEndpoint = urlObj.pathname === '/api/upload';
+  const isDeleteEndpoint = urlObj.pathname === '/api/delete';
   const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint ||
-    isMoveEndpoint || isUploadEndpoint;
+    isMoveEndpoint || isUploadEndpoint || isDeleteEndpoint;
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('不支持该操作');
@@ -1134,6 +1210,7 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/api/rename') return handleRename(req, res);
   if (urlObj.pathname === '/api/mkdir') return handleMkdir(urlObj, res);
   if (urlObj.pathname === '/api/move') return handleMove(req, res);
+  if (urlObj.pathname === '/api/delete') return handleDelete(req, res);
   if (urlObj.pathname === '/api/upload') return handleUpload(req, urlObj, res);
   if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
   if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);

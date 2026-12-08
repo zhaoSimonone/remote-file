@@ -283,7 +283,7 @@ button { cursor: pointer; }
 /* Finder-like compact list */
 .row {
   display: grid;
-  grid-template-columns: 24px 22px minmax(180px, 1fr) 166px 86px 112px 190px;
+  grid-template-columns: 24px 22px minmax(180px, 1fr) 166px 86px 112px 250px;
   gap: 10px;
   align-items: center;
   min-height: 36px;
@@ -393,7 +393,7 @@ button { cursor: pointer; }
 
 /* 行内操作：静默态只留文字，悬停整行时才浮出按钮边框 */
 .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-.row-download, .row-copy, .row-rename {
+.row-download, .row-copy, .row-rename, .row-delete {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -413,7 +413,8 @@ button { cursor: pointer; }
 .row-download { color: var(--accent-ink); }
 .row:not(.selected):hover .row-download { background-color: var(--accent); color: var(--ink); }
 .row:not(.selected):hover .row-copy,
-.row:not(.selected):hover .row-rename {
+.row:not(.selected):hover .row-rename,
+.row:not(.selected):hover .row-delete {
   border-color: var(--line-strong);
   background-color: var(--surface);
   color: var(--muted);
@@ -424,17 +425,35 @@ button { cursor: pointer; }
   background-color: var(--accent-pale);
   color: var(--ink);
 }
-.row.selected .row-copy, .row.selected .row-rename {
+.row-delete:hover {
+  border-color: var(--red);
+  background-color: #fdf1f0;
+  color: #8f3a35;
+}
+/* 未选中行上，行悬停规则（0,4,0）会压掉上面的按钮悬停（0,2,0）；
+   删除按钮需要单独提一级，保证危险色在任何行状态下都生效 */
+.row:not(.selected):hover .row-delete:hover {
+  border-color: var(--red);
+  background-color: #fdf1f0;
+  color: #8f3a35;
+}
+.row.selected .row-copy, .row.selected .row-rename, .row.selected .row-delete {
   border-color: rgba(110, 91, 30, .32);
   background-color: rgba(255, 255, 255, .62);
   color: #6e5b1e;
 }
-.row.selected .row-copy:hover, .row.selected .row-rename:hover {
+.row.selected .row-copy:hover, .row.selected .row-rename:hover, .row.selected .row-delete:hover {
   border-color: #c9a52a;
   background-color: var(--surface);
   color: var(--ink);
 }
-.row-download:focus-visible, .row-copy:focus-visible, .row-rename:focus-visible {
+.row.selected .row-delete:hover {
+  border-color: var(--red);
+  background-color: #fdf1f0;
+  color: #8f3a35;
+}
+.row-download:focus-visible, .row-copy:focus-visible, .row-rename:focus-visible,
+.row-delete:focus-visible {
   outline: 2px solid var(--accent-deep);
   outline-offset: 1px;
 }
@@ -755,6 +774,13 @@ button { cursor: pointer; }
 }
 .btn.primary { border-color: var(--accent); background: var(--accent); color: var(--ink); font-weight: 700; }
 .btn.primary:hover { background: #f1bd32; }
+.btn.danger { border-color: var(--red); background: var(--red); color: #fff; font-weight: 700; }
+.btn.danger:hover { border-color: #b85a55; background: #b85a55; color: #fff; }
+.text-button.danger:not(:disabled):hover {
+  border-color: var(--red);
+  background: #fdf1f0;
+  color: #8f3a35;
+}
 
 /* 滚动条与移动弹窗图标 */
 .listing::-webkit-scrollbar,
@@ -833,7 +859,7 @@ button { cursor: pointer; }
 
 /* 触屏设备没有 hover：行内按钮常驻显示，并放大点按热区 */
 @media (hover: none), (pointer: coarse) {
-  .row-download, .row-copy, .row-rename {
+  .row-download, .row-copy, .row-rename, .row-delete {
     border-color: var(--line-strong);
     background-color: var(--surface);
     color: var(--muted);
@@ -842,7 +868,7 @@ button { cursor: pointer; }
   .row { min-height: 44px; }
   .row-select { width: 18px; height: 18px; }
   .row-actions { gap: 6px; }
-  .row-download, .row-copy, .row-rename { height: 32px; }
+  .row-download, .row-copy, .row-rename, .row-delete { height: 32px; }
   .icon-button, .text-button, .btn { min-height: 38px; }
   .icon-button { width: 38px; }
   .crumbs a { padding: 7px 6px; }
@@ -855,21 +881,21 @@ button { cursor: pointer; }
 
 /* 列表列按主区宽度逐级收窄，优先级：名称 > 操作 > 修改日期 > 大小 > 种类 */
 @container main (max-width: 940px) {
-  .row { grid-template-columns: 24px 22px minmax(150px, 1fr) 150px 80px 190px; gap: 8px; }
+  .row { grid-template-columns: 24px 22px minmax(150px, 1fr) 150px 80px 250px; gap: 8px; }
   .row .file-type { display: none; }
 }
 @container main (max-width: 780px) {
-  .row { grid-template-columns: 24px 22px minmax(130px, 1fr) 148px 190px; gap: 8px; }
+  .row { grid-template-columns: 24px 22px minmax(130px, 1fr) 148px 250px; gap: 8px; }
   .row .size { display: none; }
 }
 @container main (max-width: 580px) {
-  .row { grid-template-columns: 24px 22px minmax(110px, 1fr) 190px; gap: 6px; }
+  .row { grid-template-columns: 24px 22px minmax(110px, 1fr) 250px; gap: 6px; }
   .row .time { display: none; }
 }
 @container main (max-width: 430px) {
-  .row { grid-template-columns: 22px 22px minmax(90px, 1fr) 112px; gap: 6px; padding: 0 6px; }
+  .row { grid-template-columns: 22px 22px minmax(90px, 1fr) 146px; gap: 6px; padding: 0 6px; }
   /* 紧凑模式：按钮只留图标 */
-  .row-download, .row-copy, .row-rename {
+  .row-download, .row-copy, .row-rename, .row-delete {
     width: 32px;
     font-size: 0;
     background-repeat: no-repeat;
@@ -884,6 +910,9 @@ button { cursor: pointer; }
   }
   .row-rename {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.4 3.8a1.8 1.8 0 0 1 2.6 2.6L7.4 15 4 16l1-3.4z'/%3E%3C/svg%3E");
+  }
+  .row-delete {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23c46d68' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 5.6h11.6M7.8 5.6V4.2a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1v1.4M5.6 5.6l.7 9.4a1.2 1.2 0 0 0 1.2 1.1h5a1.2 1.2 0 0 0 1.2-1.1l.7-9.4M8.4 8.6v4.6M11.6 8.6v4.6'/%3E%3C/svg%3E");
   }
   .row .folder-chevron { display: none; }
 }

@@ -329,6 +329,15 @@
       openRename(e);
     };
     actions.appendChild(renameButton);
+    const deleteButton = el('button', 'row-delete', '✕ 删除');
+    deleteButton.type = 'button';
+    deleteButton.title = `永久删除 ${e.name}`;
+    deleteButton.setAttribute('aria-label', `删除 ${e.name}`);
+    deleteButton.onclick = (ev) => {
+      ev.stopPropagation();
+      openDelete([e]);
+    };
+    actions.appendChild(deleteButton);
     row.appendChild(actions);
     row.onclick = () => {
       state.selectedPath = e.path;
@@ -355,10 +364,13 @@
   }
 
   function updateSelectionControls() {
-    const button = $('#moveSelected');
     const count = state.selectedEntries.size;
-    button.disabled = count === 0;
-    button.textContent = count ? `移动（${count}）` : '移动';
+    const moveButton = $('#moveSelected');
+    moveButton.disabled = count === 0;
+    moveButton.textContent = count ? `移动（${count}）` : '移动';
+    const deleteButton = $('#deleteSelected');
+    deleteButton.disabled = count === 0;
+    deleteButton.textContent = count ? `删除（${count}）` : '删除';
   }
 
   /* ---------- 目录树 ---------- */
@@ -606,6 +618,76 @@
     }
     closeRename();
     toast(`已重命名为：${name}`);
+    navigate(state.path || state.home);
+  }
+
+  /* ---------- 删除 ---------- */
+  /* 删除后清掉与该路径相关的内存缓存；删的是目录时要连同子树一起清 */
+  function forgetPath(p) {
+    state.selectedEntries.delete(p);
+    const gone = (key) => key === p || key.startsWith(`${p}\0`) || key.startsWith(`${p}/`);
+    for (const key of [...state.textCache.keys()]) if (gone(key)) state.textCache.delete(key);
+    for (const key of [...state.videoCache.keys()]) if (gone(key)) state.videoCache.delete(key);
+    if (state.selectedPath && gone(state.selectedPath)) state.selectedPath = null;
+    if (state.previewEntry && gone(state.previewEntry.path)) closePreview();
+  }
+
+  let pendingDelete = [];
+
+  function openDelete(entries) {
+    if (!entries.length) {
+      toast('请先选择要删除的条目');
+      return;
+    }
+    pendingDelete = entries;
+    $('#deleteCount').textContent = `将永久删除 ${entries.length} 项`;
+    const list = $('#deleteList');
+    list.innerHTML = '';
+    entries.forEach((entry) => {
+      const item = el('div', 'move-item');
+      item.appendChild(entryIcon(entry));
+      item.appendChild(el('span', '', entry.path));
+      list.appendChild(item);
+    });
+    $('#deleteModal').classList.remove('hidden');
+    $('#deleteCancel').focus();
+  }
+
+  function closeDelete() {
+    pendingDelete = [];
+    $('#deleteModal').classList.add('hidden');
+  }
+
+  async function saveDelete() {
+    const paths = pendingDelete.map((entry) => entry.path);
+    if (!paths.length) {
+      closeDelete();
+      return;
+    }
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ paths }),
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('删除失败：' + e.message);
+      return;
+    }
+    // 部分成功也要清掉已删项的缓存并刷新，否则界面上会留下已经消失的条目
+    const deleted = Array.isArray(body.deleted) ? body.deleted : [];
+    deleted.forEach((item) => forgetPath(item.path));
+    if (!res.ok) {
+      const detail = deleted.length ? `（已删除 ${deleted.length} 项）` : '';
+      toast('删除失败：' + (body.error || res.status) + detail);
+      if (deleted.length) await navigate(state.path || state.home);
+      return;
+    }
+    closeDelete();
+    toast(`已删除 ${deleted.length} 项`);
     navigate(state.path || state.home);
   }
 
@@ -1281,6 +1363,10 @@
   $('#moveClose').onclick = closeMove;
   $('#moveCancel').onclick = closeMove;
   $('#moveSave').onclick = saveMove;
+  $('#deleteSelected').onclick = () => openDelete([...state.selectedEntries.values()]);
+  $('#deleteClose').onclick = closeDelete;
+  $('#deleteCancel').onclick = closeDelete;
+  $('#deleteSave').onclick = saveDelete;
   $('#copyLink').onclick = async () => {
     copyText($('#linkInput').value, '已复制访问地址');
   };
@@ -1313,6 +1399,7 @@
       else if (!$('#renameModal').classList.contains('hidden')) closeRename();
       else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
       else if (!$('#moveModal').classList.contains('hidden')) closeMove();
+      else if (!$('#deleteModal').classList.contains('hidden')) closeDelete();
       else closePreview();
     }
   });

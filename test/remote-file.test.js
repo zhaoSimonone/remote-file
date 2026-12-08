@@ -221,7 +221,7 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 415);
 
     // 未鉴权时不应泄露写接口存在：应为 401 而不是 405
-    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload']) {
+    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload', 'api/delete']) {
       assert.equal((await fetch(`${url}${endpoint}`)).status, 401, endpoint);
       assert.equal((await fetch(`${url}${endpoint}`, { method: 'GET' })).status, 401, endpoint);
     }
@@ -435,6 +435,66 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     const emptyStat = await fs.stat(path.join(target, 'local-upload', 'nested', 'empty'));
     assert.equal(emptyStat.isDirectory(), true);
   });
+
+  await t.test('delete is authenticated, permanent, and refuses protected paths', async () => {
+    const del = (body, options = {}) => fetch(`${url}api/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+    const base = path.join(root, 'Delete Me');
+    const nested = path.join(base, 'nested');
+    const fileB = path.join(nested, 'b.txt');
+    const lone = path.join(dir, 'lone.txt');
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(base, 'a.txt'), 'a');
+    await fs.writeFile(fileB, 'b');
+    await fs.writeFile(lone, 'lone');
+
+    assert.equal((await del({ paths: [lone] })).status, 401);
+
+    let res = await del({ paths: [lone] }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, deleted: [{ path: lone, isDir: false }] });
+    await assert.rejects(fs.stat(lone), { code: 'ENOENT' });
+
+    // 目录连同子树一起删除
+    res = await del({ paths: [base] }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).deleted, [{ path: base, isDir: true }]);
+    await assert.rejects(fs.stat(fileB), { code: 'ENOENT' });
+
+    // 不存在、越界、根目录都必须在动磁盘之前拒绝
+    res = await del({ paths: [path.join(root, 'missing.txt')] }, { headers });
+    assert.equal(res.status, 404);
+    res = await del({ paths: [path.join(tmp, 'outside.txt')] }, { headers });
+    assert.equal(res.status, 403);
+    res = await del({ paths: [root] }, { headers });
+    assert.equal(res.status, 403);
+    await fs.access(root);
+
+    // 重复路径与嵌套选择同样先整体拒绝，不留半截删除
+    await fs.mkdir(nested, { recursive: true });
+    res = await del({ paths: [base, base] }, { headers });
+    assert.equal(res.status, 400);
+    res = await del({ paths: [base, nested] }, { headers });
+    assert.equal(res.status, 400);
+    await fs.access(nested);
+
+    // 符号链接不删，更不能顺着它删到别处
+    const outside = path.join(tmp, 'keep.txt');
+    await fs.writeFile(outside, 'keep');
+    const link = path.join(base, 'link');
+    await fs.symlink(outside, link);
+    res = await del({ paths: [link] }, { headers });
+    assert.equal(res.status, 400);
+    assert.equal(await fs.readFile(outside, 'utf8'), 'keep');
+
+    res = await del({ paths: [] }, { headers });
+    assert.equal(res.status, 400);
+    res = await del({ paths: Array.from({ length: 101 }, (_, i) => path.join(base, `f${i}`)) }, { headers });
+    assert.equal(res.status, 400);
+  });
 });
 
 test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) => {
@@ -544,5 +604,28 @@ test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) =
     res = await move({ paths: [plain], destination: path.join(home, 'Library') });
     assert.equal(res.status, 200, '普通文件应能移入 Library');
     assert.equal(await fs.readFile(path.join(home, 'Library', 'report.txt'), 'utf8'), 'plain');
+  });
+
+  await t.test('deleting a directory cannot destroy blocked content', async () => {
+    const del = (body) => fetch(`${url}api/delete`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+
+    // 整体删掉含屏蔽子树的目录，会连带毁掉钥匙串与 TCC 数据库，必须先拒绝
+    let res = await del({ paths: [path.join(home, 'Library')] });
+    assert.equal(res.status, 403, '含有屏蔽子目录的目录不得被删除');
+    await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
+
+    for (const target of [
+      path.join(home, 'Library', 'Keychains'),
+      path.join(home, 'library'),
+      path.join(home, '.SSH'),
+      home,
+    ]) {
+      res = await del({ paths: [target] });
+      assert.equal(res.status, 403, `${target} 应被拒绝`);
+    }
+    await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
+    await fs.access(path.join(home, '.ssh', 'id_rsa'));
   });
 });
