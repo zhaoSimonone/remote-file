@@ -131,7 +131,9 @@
   }
 
   const api = (path) =>
-    fetch(`${BASE}/api/list?p=${encodeURIComponent(path)}&k=${encodeURIComponent(TOKEN)}`).then(async (r) => {
+    fetch(`${BASE}/api/list?p=${encodeURIComponent(path)}`, {
+      headers: { 'X-FB-Token': TOKEN },
+    }).then(async (r) => {
       if (r.status === 401) throw new Error('密钥无效');
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || '加载失败');
@@ -463,7 +465,7 @@
     let res;
     let body;
     try {
-      res = await fetch(`${BASE}/api/mkdir?p=${encodeURIComponent(target)}&k=${encodeURIComponent(TOKEN)}`, {
+      res = await fetch(`${BASE}/api/mkdir?p=${encodeURIComponent(target)}`, {
         method: 'POST',
         headers: { 'X-FB-Token': TOKEN },
       });
@@ -765,7 +767,9 @@
     box.appendChild(renderListHead());
     $('#status').textContent = '搜索中…';
     try {
-      const r = await fetch(`${BASE}/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}&k=${encodeURIComponent(TOKEN)}`);
+      const r = await fetch(`${BASE}/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(state.home)}`, {
+        headers: { 'X-FB-Token': TOKEN },
+      });
       const j = await r.json();
       $('#status').textContent = `搜索 "${q}" 命中 ${j.results.length} 项（最多 300 条）`;
       j.results.forEach((e) => {
