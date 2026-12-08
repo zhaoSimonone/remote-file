@@ -21,6 +21,7 @@
     path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
     selectedPath: null, selectedEntries: new Map(), renameEntry: null,
     videoCache: new Map(), activeVideoKey: null, previewEntry: null,
+    previewText: null, previewTruncated: false, previewRendered: false,
   };
 
   /* ---------- 图标 ---------- */
@@ -166,9 +167,9 @@
     t._t = setTimeout(() => t.classList.add('hidden'), 2200);
   }
 
-  async function copyText(text, successMessage) {
+  async function copyText(text, successMessage, failMessage) {
     if (!text) {
-      toast('当前没有可复制的路径');
+      toast('当前没有可复制的内容');
       return;
     }
     try {
@@ -187,7 +188,7 @@
       }
       toast(successMessage || `已复制：${text}`);
     } catch (_) {
-      toast(`复制失败，路径：${text}`);
+      toast(failMessage || `复制失败，路径：${text}`);
     }
   }
 
@@ -593,6 +594,295 @@
     navigate(state.path || state.home);
   }
 
+  /* ---------- Markdown / HTML 渲染 ---------- */
+  /* 文件内容不可信：渲染结果一律走白名单清洗，HTML 走 sandbox iframe，
+     绝不能让文档里的脚本拿到页面中的访问令牌。 */
+  const RENDER_EXT = new Set(['.md', '.markdown', '.html', '.htm']);
+  const SAFE_TAGS = new Set([
+    'P', 'BR', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'STRONG', 'B', 'EM', 'I', 'DEL', 'S', 'U',
+    'CODE', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'A', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TFOOT',
+    'TR', 'TH', 'TD', 'CAPTION', 'SPAN', 'DIV', 'SUP', 'SUB', 'KBD', 'DETAILS', 'SUMMARY', 'INPUT',
+    'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD', 'ABBR', 'MARK', 'SMALL', 'Q', 'CITE', 'VAR', 'SAMP',
+    'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'MAIN', 'ASIDE', 'NAV', 'TIME', 'ADDRESS', 'HGROUP',
+  ]);
+  /* 这些标签连同子树一起丢弃（脚本、样式、嵌入对象、表单） */
+  const DROP_TAGS = new Set([
+    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OBJECT', 'EMBED', 'IFRAME', 'FRAME', 'FRAMESET',
+    'LINK', 'META', 'BASE', 'FORM', 'SVG', 'MATH', 'APPLET', 'AUDIO', 'VIDEO', 'SOURCE', 'TRACK',
+    'CANVAS', 'BUTTON', 'SELECT', 'TEXTAREA', 'OPTION', 'PICTURE', 'DIALOG', 'SLOT',
+  ]);
+  const SAFE_ATTRS = new Set([
+    'href', 'src', 'alt', 'title', 'width', 'height', 'colspan', 'rowspan', 'align', 'start',
+    'reversed', 'type', 'checked', 'disabled', 'id', 'open', 'datetime', 'lang', 'dir', 'span',
+  ]);
+
+  const resolvePath = (baseDir, rel) => {
+    const out = [];
+    for (const seg of (rel.startsWith('/') ? rel : baseDir + '/' + rel).split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') { out.pop(); continue; }
+      out.push(seg);
+    }
+    return out.length ? '/' + out.join('/') : null;
+  };
+
+  /* 绝对地址只放行 http(s)/mailto/ftp/tel；相对地址换算成文件接口地址 */
+  const resolveRef = (raw, baseDir, allowData) => {
+    const v = (raw || '').trim();
+    if (!v || v.startsWith('#')) return v || null;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith('//')) {
+      if (/^(https?:|mailto:|ftp:|tel:)/i.test(v)) return v;
+      if (allowData && /^data:image\/(png|jpe?g|gif|webp|bmp|avif);/i.test(v)) return v;
+      return null;
+    }
+    const pathPart = v.split(/[?#]/)[0];
+    let decoded = pathPart;
+    try { decoded = decodeURIComponent(pathPart); } catch (_) { /* 非法转义就按原样处理 */ }
+    const target = resolvePath(baseDir, decoded);
+    return target ? fileUrl(target) : null;
+  };
+
+  /* 把 HTML 字符串清洗成安全片段：白名单外的标签丢弃或拆壳，事件属性与危险协议一律剔除 */
+  function sanitizeHtml(html, baseDir) {
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    const walk = (node, out) => {
+      for (const child of [...node.childNodes]) {
+        if (child.nodeType === 3) {
+          out.appendChild(document.createTextNode(child.nodeValue));
+          continue;
+        }
+        if (child.nodeType !== 1) continue;
+        const tag = child.tagName;
+        if (DROP_TAGS.has(tag)) continue;
+        if (!SAFE_TAGS.has(tag)) { walk(child, out); continue; }
+        const node2 = document.createElement(tag.toLowerCase());
+        for (const attr of [...child.attributes]) {
+          const name = attr.name.toLowerCase();
+          if (!SAFE_ATTRS.has(name)) continue;
+          if (name === 'href' || name === 'src') {
+            const url = resolveRef(attr.value, baseDir, name === 'src');
+            if (!url) continue;
+            node2.setAttribute(name, url);
+            if (name === 'href') {
+              node2.setAttribute('target', '_blank');
+              node2.setAttribute('rel', 'noopener noreferrer');
+            }
+            continue;
+          }
+          if (name === 'type' && node2.tagName === 'INPUT' && attr.value !== 'checkbox') continue;
+          node2.setAttribute(name, attr.value);
+        }
+        walk(child, node2);
+        out.appendChild(node2);
+      }
+    };
+    const frag = document.createDocumentFragment();
+    walk(parsed.body, frag);
+    return frag;
+  }
+
+  /* 极简 Markdown：标题、段落、列表、任务项、引用、围栏代码、表格、分割线、
+     行内强调/代码/链接/图片。原始 HTML 片段原样透出，交给 sanitizeHtml 裁决。 */
+  function mdToHtml(src) {
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const inline = (text) => {
+      let out = '';
+      let i = 0;
+      while (i < text.length) {
+        const rest = text.slice(i);
+        const prev = i > 0 ? text[i - 1] : '';
+        let m;
+        if ((m = rest.match(/^(`+)([\s\S]*?)\1/))) {
+          out += '<code>' + esc(m[2].replace(/^ | $/g, '')) + '</code>';
+        } else if ((m = rest.match(/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/))) {
+          out += `<img src="${esc(m[2])}" alt="${esc(m[1])}"${m[3] ? ` title="${esc(m[3])}"` : ''}>`;
+        } else if ((m = rest.match(/^\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"([^"]*)")?\s*\)/))) {
+          out += `<a href="${esc(m[2])}"${m[3] ? ` title="${esc(m[3])}"` : ''}>${inline(m[1])}</a>`;
+        } else if ((m = rest.match(/^<((?:https?|mailto|ftp):[^>\s]+)>/))) {
+          out += `<a href="${esc(m[1])}">${esc(m[1])}</a>`;
+        } else if ((m = rest.match(/^(https?:\/\/[^\s<]+)/))) {
+          out += `<a href="${esc(m[1])}">${esc(m[1])}</a>`;
+        } else if ((m = rest.match(/^(\*\*|__)(?=\S)([\s\S]*?\S)\1/))) {
+          out += '<strong>' + inline(m[2]) + '</strong>';
+        } else if ((m = rest.match(/^~~(?=\S)([\s\S]*?\S)~~/))) {
+          out += '<del>' + inline(m[1]) + '</del>';
+        } else if ((m = rest.match(/^(\*)(?=\S)([\s\S]*?\S)\1/))) {
+          out += '<em>' + inline(m[2]) + '</em>';
+        } else if ((m = rest.match(/^(_)(?=\S)([\s\S]*?\S)\1/)) && !/[\w]/.test(prev)) {
+          out += '<em>' + inline(m[2]) + '</em>';
+        } else if ((m = rest.match(/^\\([\\`*_{}[\]()#+\-.!>~|])/))) {
+          out += esc(m[1]);
+        } else if ((m = rest.match(/^<\/?[a-zA-Z][^>]*>/))) {
+          out += m[0];
+        } else {
+          out += esc(text[i]);
+          i += 1;
+          continue;
+        }
+        i += m[0].length;
+      }
+      return out;
+    };
+
+    const splitRow = (line) => {
+      const cells = [];
+      let cur = '';
+      const s = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+      for (let k = 0; k < s.length; k += 1) {
+        if (s[k] === '\\' && s[k + 1] === '|') { cur += '|'; k += 1; continue; }
+        if (s[k] === '|') { cells.push(cur.trim()); cur = ''; continue; }
+        cur += s[k];
+      }
+      cells.push(cur.trim());
+      return cells;
+    };
+    const isTableSep = (line) => line.includes('-') && /^\s{0,3}\|?(\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$/.test(line);
+    const listMatch = (line) => line.match(/^(\s*)([-*+]|\d{1,9}[.)])\s+([\s\S]*)$/);
+    const fenceMatch = (line) => line.match(/^\s{0,3}(`{3,}|~{3,})\s*([\w+#-]*)\s*$/);
+    const startsBlock = (line) =>
+      !line.trim() ||
+      /^\s{0,3}#{1,6}\s/.test(line) ||
+      /^\s{0,3}>/.test(line) ||
+      /^\s{0,3}</.test(line) ||
+      /^\s{0,3}([-*_])\s*(\1\s*){2,}$/.test(line) ||
+      !!fenceMatch(line) ||
+      !!listMatch(line);
+
+    const renderList = (buf) => {
+      const items = [];
+      let cur = null;
+      for (const line of buf) {
+        const m = listMatch(line);
+        if (m && (!cur || m[1].length <= cur.indent)) {
+          if (cur) items.push(cur);
+          cur = { indent: m[1].length, ordered: /\d/.test(m[2]), marker: m[2], lines: [m[3]] };
+        } else if (cur) {
+          cur.lines.push(line.replace(new RegExp('^\\s{0,' + (cur.indent + 2) + '}'), ''));
+        } else {
+          cur = { indent: 0, ordered: false, marker: '-', lines: [line] };
+        }
+      }
+      if (cur) items.push(cur);
+      const ordered = items[0].ordered;
+      const startNum = parseInt(items[0].marker, 10);
+      const startAttr = ordered && startNum > 1 ? ` start="${startNum}"` : '';
+      const body = items.map((item) => {
+        const [first, ...rest] = item.lines;
+        let prefix = '';
+        let head = first;
+        const task = first.match(/^\[([ xX])\]\s+([\s\S]*)$/);
+        if (task) {
+          prefix = `<input type="checkbox" disabled${task[1] === ' ' ? '' : ' checked'}>`;
+          head = task[2];
+        }
+        const tail = rest.join('\n');
+        return `<li>${prefix}${inline(head)}${tail.trim() ? mdToHtml(tail) : ''}</li>`;
+      }).join('');
+      const tag = ordered ? 'ol' : 'ul';
+      return `<${tag}${startAttr}>${body}</${tag}>`;
+    };
+
+    const lines = src.replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i += 1; continue; }
+
+      const fence = fenceMatch(line);
+      if (fence) {
+        const mark = fence[1][0];
+        const closeRe = new RegExp('^\\s{0,3}' + mark + '{' + fence[1].length + ',}\\s*$');
+        const buf = [];
+        i += 1;
+        while (i < lines.length && !closeRe.test(lines[i])) { buf.push(lines[i]); i += 1; }
+        i += 1;
+        out.push(`<pre><code${fence[2] ? ` data-lang="${esc(fence[2])}"` : ''}>${esc(buf.join('\n'))}</code></pre>`);
+        continue;
+      }
+
+      const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (heading) {
+        const level = heading[1].length;
+        out.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+        i += 1;
+        continue;
+      }
+
+      if (/^\s{0,3}([-*_])\s*(\1\s*){2,}$/.test(line)) { out.push('<hr>'); i += 1; continue; }
+
+      if (/^\s{0,3}>/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+          buf.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+          i += 1;
+        }
+        out.push('<blockquote>' + mdToHtml(buf.join('\n')) + '</blockquote>');
+        continue;
+      }
+
+      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const header = splitRow(line);
+        const aligns = splitRow(lines[i + 1]).map((c) => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''));
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) { rows.push(splitRow(lines[i])); i += 1; }
+        const cell = (tag, text, idx) => `<${tag}${aligns[idx] ? ` align="${aligns[idx]}"` : ''}>${inline(text)}</${tag}>`;
+        const head = '<thead><tr>' + header.map((c, idx) => cell('th', c, idx)).join('') + '</tr></thead>';
+        const tbody = '<tbody>' + rows.map((r) => '<tr>' + header.map((_, idx) => cell('td', r[idx] || '', idx)).join('') + '</tr>').join('') + '</tbody>';
+        out.push(`<table>${head}${tbody}</table>`);
+        continue;
+      }
+
+      if (listMatch(line)) {
+        const buf = [];
+        while (i < lines.length && (listMatch(lines[i]) || (lines[i].trim() && /^\s{2,}/.test(lines[i])))) {
+          buf.push(lines[i]);
+          i += 1;
+        }
+        out.push(renderList(buf));
+        continue;
+      }
+
+      if (/^\s{0,3}</.test(line)) {
+        const buf = [];
+        while (i < lines.length && lines[i].trim()) { buf.push(lines[i]); i += 1; }
+        out.push(buf.join('\n'));
+        continue;
+      }
+
+      const buf = [];
+      while (i < lines.length && !startsBlock(lines[i])) { buf.push(lines[i]); i += 1; }
+      out.push('<p>' + inline(buf.join('\n')) + '</p>');
+    }
+    return out.join('\n');
+  }
+
+  /* HTML 文件：保留排版与样式，剔除脚本和事件属性，相对资源换算成文件接口地址，
+     最后放进 sandbox iframe（无脚本、无同源）里呈现 */
+  function prepareHtmlDocument(text, baseDir) {
+    const doc = new DOMParser().parseFromString(text, 'text/html');
+    doc.querySelectorAll('script, noscript, template, object, embed, iframe, frame, frameset, applet, base')
+      .forEach((n) => n.remove());
+    const rewriteCss = (css) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, v) => {
+      const url = resolveRef(v, baseDir, true);
+      return url ? `url(${q}${url}${q})` : m;
+    });
+    for (const node of doc.querySelectorAll('*')) {
+      for (const attr of [...node.attributes]) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on')) { node.removeAttribute(attr.name); continue; }
+        if (name === 'style') { node.setAttribute('style', rewriteCss(attr.value)); continue; }
+        if (['src', 'href', 'poster', 'data', 'srcset'].includes(name)) {
+          const url = resolveRef(attr.value, baseDir, true);
+          if (url) node.setAttribute(attr.name, url); else node.removeAttribute(attr.name);
+        }
+      }
+      if (node.tagName === 'STYLE') node.textContent = rewriteCss(node.textContent);
+    }
+    return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+  }
+
   /* ---------- 预览 ---------- */
   /* 预览宽度可拖拽调整并记住；展开模式下预览占满整屏 */
   const PV_WIDTH_KEY = 'rf-preview-width';
@@ -689,17 +979,83 @@
     detachActiveVideo();
     setPreviewWide(false);
     state.previewEntry = null;
+    state.previewText = null;
+    state.previewTruncated = false;
+    state.previewRendered = false;
     $('#pvFont').classList.add('hidden');
+    $('#pvRender').classList.add('hidden');
+    $('#pvCopy').classList.add('hidden');
     $('#preview').classList.add('hidden');
     $('#pvBody').innerHTML = '';
+  }
+
+  /* 按当前模式重建预览正文：渲染（md/html）或源码 */
+  function renderPreviewBody() {
+    const e = state.previewEntry;
+    const text = state.previewText;
+    if (!e || text == null) return;
+    const body = $('#pvBody');
+    const ext = extOf(e.name);
+    const canRender = RENDER_EXT.has(ext);
+    const rendered = canRender && state.previewRendered;
+    const baseDir = e.path.slice(0, e.path.lastIndexOf('/')) || '/';
+    body.innerHTML = '';
+
+    if (rendered && (ext === '.html' || ext === '.htm')) {
+      const frame = el('iframe', 'pv-frame');
+      frame.setAttribute('sandbox', '');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.srcdoc = prepareHtmlDocument(text, baseDir);
+      body.appendChild(frame);
+    } else if (rendered) {
+      const doc = el('div', 'pv-doc');
+      doc.appendChild(sanitizeHtml(mdToHtml(text), baseDir));
+      body.appendChild(doc);
+    } else {
+      const pre = el('pre', e.kind === 'code' ? 'code' : 'text', text);
+      body.appendChild(pre);
+    }
+
+    // 渲染态下字体切换无意义，隐藏 Aa
+    $('#pvFont').classList.toggle('hidden', e.kind !== 'text' || rendered);
+    if (e.kind === 'text' && !rendered) applyPreviewFont();
+    const button = $('#pvRender');
+    button.classList.toggle('hidden', !canRender);
+    button.classList.toggle('active', rendered);
+    button.title = rendered ? '查看源码' : '渲染为富文本';
+    button.setAttribute('aria-label', button.title);
+  }
+
+  async function copyPreviewText() {
+    const e = state.previewEntry;
+    if (!e || state.previewText == null) {
+      toast('当前没有可复制的文档内容');
+      return;
+    }
+    let text = state.previewText;
+    let note = `已复制全文（${text.length} 个字符）`;
+    if (state.previewTruncated) {
+      try {
+        text = await (await fetch(fileUrl(e.path))).text();
+        note = `已复制完整全文（${text.length} 个字符）`;
+      } catch (_) {
+        note = `已复制预览部分（预览过长被截断）`;
+      }
+    }
+    copyText(text, note, '复制失败，请手动选中后复制');
   }
 
   async function openPreview(e) {
     state.selectedPath = e.path;
     state.previewEntry = e;
+    state.previewText = null;
+    state.previewTruncated = false;
+    state.previewRendered = RENDER_EXT.has(extOf(e.name));
     const pv = $('#preview');
     pv.classList.remove('hidden');
     $('#pvFont').classList.add('hidden');
+    $('#pvRender').classList.add('hidden');
+    $('#pvCopy').classList.add('hidden');
     $('#pvTitle').textContent = e.name;
     $('#pvMeta').textContent = `${e.path} · ${fmtSize(e.size)} · ${fmtTime(e.mtime)}`;
     const dl = $('#pvDownload');
@@ -747,11 +1103,13 @@
       } else {
         const pre = el('pre', kind === 'code' ? 'code' : 'text', '加载中…');
         body.appendChild(pre);
-        // 只有文本类才需要字体切换；代码始终等宽且不折行
-        $('#pvFont').classList.toggle('hidden', kind !== 'text');
+        $('#pvCopy').classList.remove('hidden');
         if (kind === 'text') applyPreviewFont();
         fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
-          pre.textContent = t.length > 200000 ? t.slice(0, 200000) + '\n…（已截断）' : t;
+          if (state.previewEntry !== e) return; // 期间已切到别的文件
+          state.previewTruncated = t.length > 200000;
+          state.previewText = state.previewTruncated ? t.slice(0, 200000) + '\n…（已截断）' : t;
+          renderPreviewBody();
         }).catch(() => { pre.textContent = '读取失败'; });
       }
     } else {
@@ -824,6 +1182,11 @@
   /* ---------- 启动 ---------- */
   $('#pvClose').onclick = closePreview;
   $('#pvFont').onclick = togglePreviewFont;
+  $('#pvCopy').onclick = copyPreviewText;
+  $('#pvRender').onclick = () => {
+    state.previewRendered = !state.previewRendered;
+    renderPreviewBody();
+  };
   $('#pvExpand').onclick = () => setPreviewWide(!document.body.classList.contains('preview-wide'));
 
   const pvHandle = $('#pvResize');
