@@ -70,7 +70,7 @@ if [ -n "$SSH_HOST" ] && [ -n "$SSH_KEY" ] && [ -f "$SSH_KEY" ] && command -v re
     # 若本地 ssh 已经绑定成功，那正是刚重连好的隧道，不能误杀
     if ! tunnel_local_bound; then
       age="$(remote_holder_age)"
-      if [ -n "$age" ] && [ "$age" -ge 120 ]; then
+      if [ -n "$age" ] && [ "$age" -ge "$STALE_AGE" ]; then
         echo "[$(date '+%F %T')] 隧道绑定失败（远端残留会话 ${age}s），结束该会话" >> "$LOG"
         remote_kill_holder >> "$LOG" 2>&1
       fi

@@ -17,6 +17,11 @@
 # 留下的监听套接字，端口被"孤儿会话"占着，新连接就一直
 # "remote port forwarding failed for listen port N"，站点不可达。
 
+# 远端会话超过这个秒数才视为"可能是残留会话"。
+# 注意：正常的隧道连接跑久了也会变老，所以这只是辅助条件，
+# 真正的判据是本地是否已经绑定成功。
+STALE_AGE="${FB_TUNNEL_STALE_AGE:-120}"
+
 # 本地隧道 ssh 进程是否已经成功绑定（存活超过 8 秒即视为已绑定）
 #
 # 注意：macOS 的 ps 不支持 Linux 的 etimes 关键字（会报 keyword not found），

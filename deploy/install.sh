@@ -222,7 +222,7 @@ wait_tunnel_ready() {
       return 0
     fi
     age="$(remote_holder_age)"
-    if [ -n "$age" ] && [ "$age" -ge 120 ] && [ "$cleaned" -eq 0 ]; then
+    if [ -n "$age" ] && [ "$age" -ge "$STALE_AGE" ] && [ "$cleaned" -eq 0 ]; then
       echo "    清理远端残留会话（已运行 ${age}s）"
       remote_kill_holder
       cleaned=1
