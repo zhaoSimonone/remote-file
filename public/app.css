@@ -517,6 +517,8 @@ button { cursor: pointer; }
 }
 .pv-tools { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
 .pv-tools .icon-button svg { display: block; width: 16px; height: 16px; }
+.pv-font { font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.pv-font.active { border-color: var(--accent-deep); background: var(--accent-soft); color: var(--ink); }
 #pvExpand.active { border-color: var(--accent-deep); background: var(--accent-soft); color: var(--ink); }
 .preview-wide .sidebar,
 .preview-wide .main { display: none; }
@@ -558,6 +560,19 @@ button { cursor: pointer; }
 /* 代码不折行，横向滚动；文本按舒适行宽折行 */
 .pv-body pre.code { overflow-x: auto; white-space: pre; }
 .pv-body pre.text { max-width: 82ch; white-space: pre-wrap; word-break: break-word; }
+/* 文档类文本（.md/.txt）用系统比例字体阅读：SF Pro + 苹方，和正文阅读体验一致 */
+.pv-body pre.doc {
+  max-width: 44em;
+  padding: 2px 2px 8px;
+  border-color: transparent;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .pv-empty { padding: 40px 10px; color: var(--faint); font-size: 13px; text-align: center; }
 .pv-note { margin-top: 10px; color: var(--faint); font-size: 11px; text-align: center; }
 

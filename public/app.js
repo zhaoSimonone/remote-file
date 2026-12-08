@@ -20,7 +20,7 @@
   const state = {
     path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
     selectedPath: null, selectedEntries: new Map(), renameEntry: null,
-    videoCache: new Map(), activeVideoKey: null,
+    videoCache: new Map(), activeVideoKey: null, previewEntry: null,
   };
 
   /* ---------- 图标 ---------- */
@@ -597,6 +597,47 @@
   const PV_MIN = 320;
   const pvMaxWidth = () => Math.max(PV_MIN, window.innerWidth - 420);
 
+  /* 文档类文本用比例字体阅读；日志、CSV 这类靠空格对齐的保持等宽。
+     切换结果按扩展名记住，可在预览工具栏随时改。 */
+  const PV_FONT_KEY = 'rf-preview-mono';
+  const DOC_EXT = new Set(['.md', '.markdown', '.txt', '.text', '.rst', '.adoc', '.org']);
+  const extOf = (name) => {
+    const i = name.lastIndexOf('.');
+    return i > 0 ? name.slice(i).toLowerCase() : '';
+  };
+  const readMonoMap = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PV_FONT_KEY) || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch (_) { return {}; }
+  };
+  const isMonoPreview = (name) => {
+    const ext = extOf(name);
+    const saved = readMonoMap()[ext];
+    return typeof saved === 'boolean' ? saved : !DOC_EXT.has(ext);
+  };
+  function applyPreviewFont() {
+    const e = state.previewEntry;
+    const pre = $('#pvBody pre');
+    const button = $('#pvFont');
+    if (!e || !pre) return;
+    const mono = isMonoPreview(e.name);
+    pre.classList.toggle('text', mono);
+    pre.classList.toggle('doc', !mono);
+    button.classList.toggle('active', mono);
+    button.title = mono ? '切换为比例字体（更适合阅读）' : '切换为等宽字体（适合靠空格对齐的日志、表格）';
+    button.setAttribute('aria-label', button.title);
+  }
+  function togglePreviewFont() {
+    const e = state.previewEntry;
+    if (!e) return;
+    const ext = extOf(e.name);
+    const map = readMonoMap();
+    map[ext] = !isMonoPreview(e.name);
+    try { localStorage.setItem(PV_FONT_KEY, JSON.stringify(map)); } catch (_) { /* 隐私模式下忽略 */ }
+    applyPreviewFont();
+  }
+
   function setPreviewWidth(px, persist) {
     const width = Math.min(Math.max(Math.round(px), PV_MIN), pvMaxWidth());
     document.documentElement.style.setProperty('--pv-width', width + 'px');
@@ -645,14 +686,18 @@
   function closePreview() {
     detachActiveVideo();
     setPreviewWide(false);
+    state.previewEntry = null;
+    $('#pvFont').classList.add('hidden');
     $('#preview').classList.add('hidden');
     $('#pvBody').innerHTML = '';
   }
 
   async function openPreview(e) {
     state.selectedPath = e.path;
+    state.previewEntry = e;
     const pv = $('#preview');
     pv.classList.remove('hidden');
+    $('#pvFont').classList.add('hidden');
     $('#pvTitle').textContent = e.name;
     $('#pvMeta').textContent = `${e.path} · ${fmtSize(e.size)} · ${fmtTime(e.mtime)}`;
     const dl = $('#pvDownload');
@@ -700,6 +745,9 @@
       } else {
         const pre = el('pre', kind === 'code' ? 'code' : 'text', '加载中…');
         body.appendChild(pre);
+        // 只有文本类才需要字体切换；代码始终等宽且不折行
+        $('#pvFont').classList.toggle('hidden', kind !== 'text');
+        if (kind === 'text') applyPreviewFont();
         fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
           pre.textContent = t.length > 200000 ? t.slice(0, 200000) + '\n…（已截断）' : t;
         }).catch(() => { pre.textContent = '读取失败'; });
@@ -771,6 +819,7 @@
 
   /* ---------- 启动 ---------- */
   $('#pvClose').onclick = closePreview;
+  $('#pvFont').onclick = togglePreviewFont;
   $('#pvExpand').onclick = () => setPreviewWide(!document.body.classList.contains('preview-wide'));
 
   const pvHandle = $('#pvResize');
