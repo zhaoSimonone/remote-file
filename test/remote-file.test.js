@@ -92,6 +92,48 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'private, max-age=3600');
   });
+  await t.test('revalidation answers 304 and versioned URLs are immutable', async () => {
+    const cacheFile = path.join(dir, 'cache-fixture.txt');
+    await fs.writeFile(cacheFile, 'cache fixture');
+    const plain = `${url}f?p=${encodeURIComponent(cacheFile)}`;
+
+    const first = await fetch(plain, { headers });
+    assert.equal(first.status, 200);
+    const etag = first.headers.get('etag');
+    const lastModified = first.headers.get('last-modified');
+    assert.ok(etag && lastModified, '响应应同时带 ETag 与 Last-Modified');
+    assert.equal(first.headers.get('cache-control'), 'private, max-age=0, must-revalidate');
+    assert.equal(await first.text(), 'cache fixture');
+
+    const byEtag = await fetch(plain, { headers: { ...headers, 'If-None-Match': etag } });
+    assert.equal(byEtag.status, 304);
+    assert.equal(await byEtag.text(), '');
+
+    const byDate = await fetch(plain, { headers: { ...headers, 'If-Modified-Since': lastModified } });
+    assert.equal(byDate.status, 304);
+
+    const stale = await fetch(plain, { headers: { ...headers, 'If-None-Match': '"deadbeef-1"' } });
+    assert.equal(stale.status, 200);
+
+    // 条件请求不能打断媒体分段加载
+    const ranged = await fetch(plain, { headers: { ...headers, 'If-None-Match': etag, Range: 'bytes=0-4' } });
+    assert.equal(ranged.status, 206);
+
+    const versioned = await fetch(`${plain}&v=1-13`, { headers });
+    assert.equal(versioned.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+
+    // 文件改动后旧验证器失效，必须回完整内容
+    await fs.writeFile(cacheFile, 'cache fixture updated');
+    const changed = await fetch(plain, { headers: { ...headers, 'If-None-Match': etag } });
+    assert.equal(changed.status, 200);
+    assert.equal(await changed.text(), 'cache fixture updated');
+
+    const appJs = await fetch(`${url}app.js`);
+    const appEtag = appJs.headers.get('etag');
+    assert.ok(appEtag, '静态资源也应带 ETag');
+    const appRevalidated = await fetch(`${url}app.js`, { headers: { 'If-None-Match': appEtag } });
+    assert.equal(appRevalidated.status, 304);
+  });
   await t.test('auth, private files, and search scope', async () => {
     assert.equal((await fetch(`${url}api/list`)).status, 401);
     const aliasHeaders = { 'X-FB-Token': 'simon1' };

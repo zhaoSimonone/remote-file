@@ -22,6 +22,7 @@
     selectedPath: null, selectedEntries: new Map(), renameEntry: null,
     videoCache: new Map(), activeVideoKey: null, previewEntry: null,
     previewText: null, previewTruncated: false, previewRendered: false,
+    textCache: new Map(),
   };
 
   /* ---------- 图标 ---------- */
@@ -148,7 +149,10 @@
     return `${BASE}/f?${query.toString()}`;
   };
 
-  const videoVersion = (entry) => `${entry.mtime || 0}-${entry.size || 0}`;
+  /* 版本号 = mtime + size。带上它之后地址与内容一一对应，服务端会回 immutable 强缓存，
+     文件一改地址就变，所以重复打开图片/音频/PDF/文档都可以零往返命中。 */
+  const entryVersion = (entry) => `${entry.mtime || 0}-${entry.size || 0}`;
+  const entryUrl = (entry, dl) => fileUrl(entry.path, dl, entryVersion(entry));
 
   function accessUrl(path) {
     const url = new URL(`${BASE || ''}/`, location.origin);
@@ -289,7 +293,7 @@
     const actions = el('div', 'row-actions');
     if (!e.isDir) {
       const downloadButton = el('a', 'row-download', '↓ 下载');
-      downloadButton.href = fileUrl(e.path, true);
+      downloadButton.href = entryUrl(e, true);
       downloadButton.download = '';
       downloadButton.title = `下载 ${e.name}`;
       downloadButton.setAttribute('aria-label', `下载 ${e.name}`);
@@ -975,6 +979,18 @@
     }
   }
 
+  /* 文本正文 LRU：同页面内重开文档直接渲染，不必再走一趟隧道 */
+  const TEXT_CACHE_LIMIT = 12;
+  function rememberText(key, value) {
+    state.textCache.delete(key);
+    state.textCache.set(key, value);
+    while (state.textCache.size > TEXT_CACHE_LIMIT) {
+      const oldestKey = state.textCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      state.textCache.delete(oldestKey);
+    }
+  }
+
   function closePreview() {
     detachActiveVideo();
     setPreviewWide(false);
@@ -1036,6 +1052,7 @@
     let note = `已复制全文（${text.length} 个字符）`;
     if (state.previewTruncated) {
       try {
+        // 不带版本号：正文可能刚被改过，交给 ETag 协商，命中时只回 304 不重传
         text = await (await fetch(fileUrl(e.path))).text();
         note = `已复制完整全文（${text.length} 个字符）`;
       } catch (_) {
@@ -1059,7 +1076,7 @@
     $('#pvTitle').textContent = e.name;
     $('#pvMeta').textContent = `${e.path} · ${fmtSize(e.size)} · ${fmtTime(e.mtime)}`;
     const dl = $('#pvDownload');
-    dl.href = fileUrl(e.path, true);
+    dl.href = entryUrl(e, true);
     const body = $('#pvBody');
     detachActiveVideo();
     body.innerHTML = '';
@@ -1067,15 +1084,15 @@
     const kind = e.kind;
     if (kind === 'image') {
       const img = el('img');
-      img.src = fileUrl(e.path);
+      img.src = entryUrl(e);
       img.alt = e.name;
       body.appendChild(img);
     } else if (kind === 'video') {
-      const key = `${e.path}\0${videoVersion(e)}`;
+      const key = `${e.path}\0${entryVersion(e)}`;
       let v = state.videoCache.get(key)?.element;
       if (!v) {
         v = el('video');
-        v.src = fileUrl(e.path, false, videoVersion(e));
+        v.src = entryUrl(e);
         rememberVideo(key, v);
       } else {
         state.videoCache.delete(key);
@@ -1091,26 +1108,41 @@
     } else if (kind === 'audio') {
       const a = el('audio');
       a.controls = true;
-      a.src = fileUrl(e.path);
+      a.src = entryUrl(e);
       body.appendChild(a);
     } else if (kind === 'pdf') {
       const f = el('iframe');
-      f.src = fileUrl(e.path);
+      f.src = entryUrl(e);
       body.appendChild(f);
     } else if (kind === 'text' || kind === 'code') {
       if (e.size > 512 * 1024) {
         body.appendChild(el('div', 'pv-empty', '文件较大（' + fmtSize(e.size) + '），仅支持下载查看'));
       } else {
-        const pre = el('pre', kind === 'code' ? 'code' : 'text', '加载中…');
-        body.appendChild(pre);
         $('#pvCopy').classList.remove('hidden');
-        if (kind === 'text') applyPreviewFont();
-        fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
-          if (state.previewEntry !== e) return; // 期间已切到别的文件
-          state.previewTruncated = t.length > 200000;
-          state.previewText = state.previewTruncated ? t.slice(0, 200000) + '\n…（已截断）' : t;
+        const key = `${e.path}\0${entryVersion(e)}`;
+        const cached = state.textCache.get(key);
+        if (cached) {
+          // 同一页面内重开：直接用内存里的正文，不发请求
+          state.textCache.delete(key);
+          state.textCache.set(key, cached);
+          state.previewText = cached.text;
+          state.previewTruncated = cached.truncated;
           renderPreviewBody();
-        }).catch(() => { pre.textContent = '读取失败'; });
+        } else {
+          const pre = el('pre', kind === 'code' ? 'code' : 'text', '加载中…');
+          body.appendChild(pre);
+          if (kind === 'text') applyPreviewFont();
+          // 不带版本号：正文可能刚被改过，交给 ETag 协商，命中时只回 304 不重传
+          fetch(fileUrl(e.path)).then((r) => r.text()).then((t) => {
+            const truncated = t.length > 200000;
+            const text = truncated ? t.slice(0, 200000) + '\n…（已截断）' : t;
+            rememberText(key, { text, truncated });
+            if (state.previewEntry !== e) return; // 期间已切到别的文件
+            state.previewTruncated = truncated;
+            state.previewText = text;
+            renderPreviewBody();
+          }).catch(() => { pre.textContent = '读取失败'; });
+        }
       }
     } else {
       body.appendChild(el('div', 'pv-empty', '该类型暂不支持预览，可点击右上角"下载"'));

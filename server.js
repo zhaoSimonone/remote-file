@@ -908,6 +908,29 @@ async function handleSearch(urlObj, res) {
   sendJSON(res, 200, { results });
 }
 
+/* 协商缓存：判断客户端手里的副本是否仍然有效。
+ * If-None-Match 优先于 If-Modified-Since（RFC 9110），两者都没有则视为需要重传。 */
+function isFresh(req, etag, mtimeMs) {
+  const ifNoneMatch = req.headers['if-none-match'];
+  if (ifNoneMatch) {
+    return String(ifNoneMatch).split(',').some((candidate) => {
+      const c = candidate.trim();
+      return c === '*' || c === etag || c === `W/${etag}`;
+    });
+  }
+  const ifModifiedSince = req.headers['if-modified-since'];
+  if (!ifModifiedSince) return false;
+  const since = Date.parse(String(ifModifiedSince));
+  // HTTP 日期只有秒精度，与 mtime 对齐到秒再比较
+  return !Number.isNaN(since) && since >= Math.floor(mtimeMs / 1000) * 1000;
+}
+
+/* 验证器由 size + mtime 组成：不读文件内容即可生成，文件一变即失效 */
+const validatorsOf = (st) => ({
+  etag: `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
+  lastModified: new Date(st.mtime).toUTCString(),
+});
+
 async function serveFile(req, res, filePath, urlObj) {
   let st;
   try {
@@ -925,17 +948,33 @@ async function serveFile(req, res, filePath, urlObj) {
     : `inline; filename*=UTF-8''${encodeURIComponent(base)}`;
 
   const range = req.headers.range;
+  // 地址里带 v（前端用 mtime-size 生成）时内容即不可变，可以让浏览器长期强缓存；
+  // 不带 v 的地址（外链、渲染文档里的相对资源）一律走 ETag 协商，每次只花一个往返。
+  const versioned = urlObj.searchParams.has('v');
+  const { etag, lastModified } = validatorsOf(st);
+  const cacheControl = versioned
+    ? 'private, max-age=31536000, immutable'
+    : type.startsWith('video/')
+      ? 'private, max-age=3600'
+      : 'private, max-age=0, must-revalidate';
   const headers = {
     'Content-Type': type,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': type.startsWith('video/')
-      ? 'private, max-age=3600'
-      : 'private, max-age=0, must-revalidate',
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    'Last-Modified': lastModified,
     'Content-Disposition': disp,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "sandbox; default-src 'none'",
     'Referrer-Policy': 'no-referrer',
   };
+
+  // 条件请求：If-None-Match 优先于 If-Modified-Since（RFC 9110）。
+  // 带 Range 时不回 304，避免打断媒体分段加载与拖动进度条。
+  if (!range && isFresh(req, etag, st.mtimeMs)) {
+    res.writeHead(304, { 'Cache-Control': cacheControl, ETag: etag, 'Last-Modified': lastModified });
+    return res.end();
+  }
 
   // 读取流若卡在 TCC 授权上，超过 30 秒断开，避免连接悬挂
   const stream = (opts) => {
@@ -967,13 +1006,20 @@ async function serveFile(req, res, filePath, urlObj) {
   return stream().pipe(res);
 }
 
-function serveStatic(res, name, type) {
+function serveStatic(req, res, name, type) {
   const p = path.join(PUBLIC_DIR, name);
   if (!p.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end(); }
-  fs.readFile(p, (err, buf) => {
-    if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-    res.end(buf);
+  fs.stat(p, (statErr, st) => {
+    if (statErr || !st.isFile()) { res.writeHead(404); return res.end('not found'); }
+    const { etag, lastModified } = validatorsOf(st);
+    // 保持 no-cache：每次都重新验证，但命中 ETag 时只回 304，不再重传整个文件
+    const headers = { 'Cache-Control': 'no-cache', ETag: etag, 'Last-Modified': lastModified };
+    if (isFresh(req, etag, st.mtimeMs)) { res.writeHead(304, headers); return res.end(); }
+    fs.readFile(p, (err, buf) => {
+      if (err) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'Content-Type': type, ...headers });
+      res.end(buf);
+    });
   });
 }
 
@@ -1008,10 +1054,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 静态资源
-  if (urlObj.pathname === '/app.js') return serveStatic(res, 'app.js', 'text/javascript; charset=utf-8');
-  if (urlObj.pathname === '/app.css') return serveStatic(res, 'app.css', 'text/css; charset=utf-8');
+  if (urlObj.pathname === '/app.js') return serveStatic(req, res, 'app.js', 'text/javascript; charset=utf-8');
+  if (urlObj.pathname === '/app.css') return serveStatic(req, res, 'app.css', 'text/css; charset=utf-8');
   // 浏览器请求 favicon 时不会携带令牌，需与其他静态资源一样直接放行
-  if (urlObj.pathname === '/favicon.svg') return serveStatic(res, 'favicon.svg', 'image/svg+xml');
+  if (urlObj.pathname === '/favicon.svg') return serveStatic(req, res, 'favicon.svg', 'image/svg+xml');
 
   if (!tokenOk(req, urlObj)) {
     if (urlObj.pathname === '/') {
