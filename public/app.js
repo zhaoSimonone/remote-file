@@ -495,7 +495,7 @@
       state.selectedEntries.clear();
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
-      $('#hostTag').textContent = `可重命名、创建文件夹和移动文件 · 无法删除文件 · ${state.home}`;
+      $('#hostTag').textContent = `可重命名、创建文件夹、移动和删除文件 · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
       updateNavigationControls();
