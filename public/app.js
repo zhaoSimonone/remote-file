@@ -19,6 +19,7 @@
 
   const state = {
     path: null, entries: [], parent: null, home: '', roots: [], quickSet: new Set(),
+    visibleEntries: [],
     selectedPath: null, selectedEntries: new Map(), renameEntry: null,
     videoCache: new Map(), activeVideoKey: null, previewEntry: null,
     previewText: null, previewTruncated: false, previewRendered: false,
@@ -228,17 +229,13 @@
         box.appendChild(mk(seg, acc, i === arr.length - 1 ? 'current' : ''));
       });
     }
-    const up = el('a', '', '↑');
-    up.title = '上一级';
-    up.onclick = () => parent && navigate(parent);
-    up.style.marginLeft = '8px';
-    box.appendChild(up);
   }
 
   /* ---------- 主列表 ---------- */
   function renderList() {
     const box = $('#listing');
     box.innerHTML = '';
+    state.visibleEntries = state.entries;
     box.appendChild(renderListHead());
 
     state.entries.forEach((e) => {
@@ -260,7 +257,27 @@
 
   function renderListHead() {
     const head = el('div', 'row head');
-    head.appendChild(el('div', 'head-label', ''));
+    const selectAll = el('input', 'row-select select-all');
+    selectAll.type = 'checkbox';
+    selectAll.title = '全选当前目录条目';
+    selectAll.setAttribute('aria-label', '全选当前目录条目');
+    selectAll.onchange = () => {
+      const entries = state.visibleEntries || [];
+      if (selectAll.checked) {
+        entries.forEach((entry) => state.selectedEntries.set(entry.path, entry));
+      } else {
+        entries.forEach((entry) => state.selectedEntries.delete(entry.path));
+      }
+      document.querySelectorAll('#listing .row[data-path]').forEach((row) => {
+        const checked = state.selectedEntries.has(row.dataset.path);
+        const checkbox = row.querySelector('.row-select');
+        if (checkbox) checkbox.checked = checked;
+        row.classList.toggle('selected', checked || state.selectedPath === row.dataset.path);
+      });
+      updateSelectionControls();
+      updateStatus();
+    };
+    head.appendChild(selectAll);
     head.appendChild(el('div', 'head-label', ''));
     head.appendChild(el('div', 'head-label', '名称'));
     head.appendChild(el('div', 'head-label time', '修改日期'));
@@ -351,11 +368,15 @@
   }
 
   function updateStatus() {
-    const dirs = state.entries.filter((e) => e.isDir).length;
-    const files = state.entries.length - dirs;
+    const entries = state.visibleEntries || state.entries;
+    const dirs = entries.filter((e) => e.isDir).length;
+    const files = entries.length - dirs;
     const count = state.selectedEntries.size;
     const box = $('#status');
-    box.textContent = `${state.entries.length} 个条目（${dirs} 个文件夹，${files} 个文件）`;
+    const query = $('#search').value.trim();
+    box.textContent = query && entries !== state.entries
+      ? `搜索 "${query}" 命中 ${entries.length} 项（最多 300 条）`
+      : `${entries.length} 个条目（${dirs} 个文件夹，${files} 个文件）`;
     if (count) {
       box.appendChild(el('span', 'status-pill', `已选 ${count} 项`));
     } else {
@@ -371,6 +392,25 @@
     const deleteButton = $('#deleteSelected');
     deleteButton.disabled = count === 0;
     deleteButton.textContent = count ? `删除（${count}）` : '删除';
+    const entries = state.visibleEntries || [];
+    const selectedVisible = entries.filter((entry) => state.selectedEntries.has(entry.path)).length;
+    const selectAll = $('#listing .select-all');
+    if (selectAll) {
+      selectAll.disabled = entries.length === 0;
+      selectAll.checked = entries.length > 0 && selectedVisible === entries.length;
+      selectAll.indeterminate = selectedVisible > 0 && selectedVisible < entries.length;
+    }
+  }
+
+  function goParent() {
+    if (state.parent) navigate(state.parent);
+  }
+
+  function updateNavigationControls() {
+    const button = $('#goParent');
+    if (!button) return;
+    button.disabled = !state.parent;
+    button.title = state.parent ? `返回上一级：${state.parent}` : '已在根目录';
   }
 
   /* ---------- 目录树 ---------- */
@@ -458,6 +498,7 @@
       $('#hostTag').textContent = `可重命名、创建文件夹和移动文件 · 无法删除文件 · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
+      updateNavigationControls();
       markActiveQuick(state.path);
       if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
       history.replaceState(null, '', accessUrl(state.path));
@@ -1245,8 +1286,10 @@
   /* ---------- 搜索 ---------- */
   async function doSearch(q) {
     if (!q.trim()) return navigate(state.path || state.home);
+    state.selectedEntries.clear();
     const box = $('#listing');
     box.innerHTML = '';
+    state.visibleEntries = [];
     box.appendChild(renderListHead());
     $('#status').textContent = '搜索中…';
     try {
@@ -1254,6 +1297,8 @@
         headers: { 'X-FB-Token': TOKEN },
       });
       const j = await r.json();
+      state.visibleEntries = j.results;
+      updateSelectionControls();
       $('#status').textContent = `搜索 "${q}" 命中 ${j.results.length} 项（最多 300 条）`;
       j.results.forEach((e) => {
         box.appendChild(renderEntryRow(e));
@@ -1355,6 +1400,7 @@
   $('#renameClose').onclick = closeRename;
   $('#renameCancel').onclick = closeRename;
   $('#renameSave').onclick = saveRename;
+  $('#goParent').onclick = goParent;
   $('#newFolder').onclick = openFolder;
   $('#folderClose').onclick = closeFolder;
   $('#folderCancel').onclick = closeFolder;

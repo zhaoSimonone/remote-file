@@ -320,6 +320,22 @@ button { cursor: pointer; }
   transform: rotate(-45deg);
 }
 .row-select:focus-visible { outline: 2px solid var(--accent-deep); outline-offset: 2px; }
+.row-select:indeterminate {
+  border-color: #c9a52a;
+  background: var(--accent);
+}
+.row-select:indeterminate::after {
+  content: "";
+  width: 7px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink);
+}
+.row-select:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+.row.head .select-all { margin-left: auto; margin-right: auto; }
 
 /* 斑马纹 + 悬停 + 选中：三种状态对文件和文件夹完全一致 */
 .row:not(.head):nth-child(even) { background: var(--row-stripe); }
