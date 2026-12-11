@@ -484,6 +484,8 @@
   }
 
   /* ---------- 导航 ---------- */
+  /* 成功返回 null，失败返回 Error：调用方大多忽略返回值，
+     需要知道结果的（比如路径跳转）据此决定要不要提示 */
   async function navigate(p) {
     try {
       const d = await api(p);
@@ -502,9 +504,39 @@
       markActiveQuick(state.path);
       if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
       history.replaceState(null, '', accessUrl(state.path));
+      return null;
     } catch (err) {
       $('#status').textContent = '打开失败：' + err.message;
+      return err;
     }
+  }
+
+  /* ---------- 跳转到指定目录 ---------- */
+  function openGoto() {
+    $('#gotoInput').value = state.path || state.home || '';
+    $('#gotoModal').classList.remove('hidden');
+    $('#gotoInput').focus();
+    $('#gotoInput').select();
+  }
+
+  function closeGoto() {
+    $('#gotoModal').classList.add('hidden');
+  }
+
+  async function saveGoto() {
+    const target = $('#gotoInput').value.trim();
+    if (!target) {
+      toast('请输入要跳转的目录路径');
+      return;
+    }
+    // 失败原因要留在弹窗里提示：navigate 自己只写状态栏，而状态栏被弹窗挡住
+    const err = await navigate(target);
+    if (err) {
+      toast('无法打开：' + err.message);
+      return;
+    }
+    closeGoto();
+    toast(`已跳转到：${state.path}`);
   }
 
   /* ---------- 新建文件夹 ---------- */
@@ -1401,6 +1433,10 @@
   $('#renameCancel').onclick = closeRename;
   $('#renameSave').onclick = saveRename;
   $('#goParent').onclick = goParent;
+  $('#gotoOpen').onclick = openGoto;
+  $('#gotoClose').onclick = closeGoto;
+  $('#gotoCancel').onclick = closeGoto;
+  $('#gotoSave').onclick = saveGoto;
   $('#newFolder').onclick = openFolder;
   $('#folderClose').onclick = closeFolder;
   $('#folderCancel').onclick = closeFolder;
@@ -1432,6 +1468,10 @@
     if (ev.key === 'Enter') saveMove();
     if (ev.key === 'Escape') closeMove();
   });
+  // 只接管 Enter：Escape 交给全局监听，避免同一个按键既关弹窗又关预览
+  $('#gotoInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveGoto();
+  });
   $('#refresh').onclick = () => state.path && navigate(state.path);
   $('#copyPath').onclick = () => copyText(state.path);
   $('#searchBtn').onclick = () => doSearch($('#search').value);
@@ -1446,6 +1486,7 @@
       else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
       else if (!$('#moveModal').classList.contains('hidden')) closeMove();
       else if (!$('#deleteModal').classList.contains('hidden')) closeDelete();
+      else if (!$('#gotoModal').classList.contains('hidden')) closeGoto();
       else closePreview();
     }
   });

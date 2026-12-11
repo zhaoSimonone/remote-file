@@ -23,7 +23,7 @@
       </span>
       <div>
         <strong>远端文件浏览器</strong>
-        <small id="hostTag">可重命名、创建文件夹和移动文件 · 无法删除文件</small>
+        <small id="hostTag">可重命名、创建文件夹、移动和删除文件</small>
       </div>
     </div>
     <div class="searchwrap">
@@ -48,7 +48,8 @@
       <div class="crumbrow">
         <div id="crumbs" class="crumbs"></div>
         <div class="crumb-actions">
-          <button id="goParent" class="icon-button" title="返回上一级" aria-label="返回上一级" disabled>↑</button>
+          <button id="goParent" class="icon-button" title="返回上一级" aria-label="返回上一级" disabled>←</button>
+          <button id="gotoOpen" class="text-button" title="输入路径跳转到指定目录">跳转</button>
           <button id="newFolder" class="text-button" title="在当前目录新建文件夹">新建文件夹</button>
           <button id="moveSelected" class="text-button" title="移动已选条目" disabled>移动</button>
           <button id="deleteSelected" class="text-button danger" title="永久删除已选条目" disabled>删除</button>
@@ -170,6 +171,26 @@
       <div class="modal-foot">
         <button id="folderCancel" class="btn">取消</button>
         <button id="folderSave" class="btn primary">创建文件夹</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="gotoModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>跳转到目录</strong>
+        <button id="gotoClose" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>目录绝对路径</span>
+          <input id="gotoInput" type="text" autocomplete="off" spellcheck="false">
+          <small>只能跳转到允许的根目录内的文件夹。</small>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button id="gotoCancel" class="btn">取消</button>
+        <button id="gotoSave" class="btn primary">跳转</button>
       </div>
     </div>
   </div>
