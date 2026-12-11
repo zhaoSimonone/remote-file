@@ -221,7 +221,7 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 415);
 
     // 未鉴权时不应泄露写接口存在：应为 401 而不是 405
-    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload', 'api/delete', 'api/favorites']) {
+    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload', 'api/copy', 'api/delete', 'api/favorites']) {
       assert.equal((await fetch(`${url}${endpoint}`)).status, 401, endpoint);
       assert.equal((await fetch(`${url}${endpoint}`, { method: 'GET' })).status, 401, endpoint);
     }
@@ -407,6 +407,96 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
 
     res = await move({ paths: [path.join(tmp, 'outside.txt')], destination: moveTarget }, { headers });
     assert.equal(res.status, 403);
+  });
+
+  await t.test('copy is authenticated, keeps the source, and does not overwrite', async () => {
+    const copy = (body, options = {}) => fetch(`${url}api/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+    const copySource = path.join(root, 'Copy Source');
+    const copyTarget = path.join(root, 'Copy Target');
+    const copyFileA = path.join(copySource, 'copy-a.txt');
+    const copyTree = path.join(copySource, 'tree');
+    await fs.mkdir(path.join(copyTree, 'nested'), { recursive: true });
+    await fs.mkdir(copyTarget);
+    await fs.writeFile(copyFileA, 'copy a');
+    await fs.writeFile(path.join(copyTree, 'root.txt'), 'root');
+    await fs.writeFile(path.join(copyTree, 'nested', 'child.txt'), 'child');
+
+    assert.equal((await copy({ paths: [copyFileA], destination: copyTarget })).status, 401);
+
+    let res = await fetch(`${url}api/copy`, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain', ...headers },
+      body: JSON.stringify({ paths: [copyFileA], destination: copyTarget }),
+    });
+    assert.equal(res.status, 415);
+    res = await fetch(`${url}api/copy`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `fbk=${token}` },
+      body: JSON.stringify({ paths: [copyFileA], destination: copyTarget }),
+    });
+    assert.equal(res.status, 403);
+
+    // 文件和目录都能复制，源必须原封不动
+    res = await copy({ paths: [copyFileA, copyTree], destination: copyTarget }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      destination: copyTarget,
+      copied: [
+        { source: copyFileA, target: path.join(copyTarget, 'copy-a.txt') },
+        { source: copyTree, target: path.join(copyTarget, 'tree') },
+      ],
+    });
+    assert.equal(await fs.readFile(path.join(copyTarget, 'copy-a.txt'), 'utf8'), 'copy a');
+    assert.equal(await fs.readFile(path.join(copyTarget, 'tree', 'root.txt'), 'utf8'), 'root');
+    assert.equal(await fs.readFile(path.join(copyTarget, 'tree', 'nested', 'child.txt'), 'utf8'), 'child');
+    assert.equal(await fs.readFile(copyFileA, 'utf8'), 'copy a');
+    assert.equal(await fs.readFile(path.join(copyTree, 'nested', 'child.txt'), 'utf8'), 'child');
+    // 暂存名不能留在目标目录里
+    assert.deepEqual((await fs.readdir(copyTarget)).sort(), ['copy-a.txt', 'tree']);
+
+    // 同名目标不覆盖，源目录里也不允许原地复制
+    res = await copy({ paths: [copyFileA], destination: copyTarget }, { headers });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /目标已存在/);
+    res = await copy({ paths: [copyFileA], destination: copySource }, { headers });
+    assert.equal(res.status, 409);
+
+    // 自身子目录、根目录、越界、非目录目标、重复与嵌套选择都要在动磁盘前拒绝
+    res = await copy({ paths: [copyTree], destination: path.join(copyTree, 'nested') }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /自身或其子目录/);
+    res = await copy({ paths: [root], destination: copyTarget }, { headers });
+    assert.equal(res.status, 403);
+    res = await copy({ paths: [path.join(tmp, 'outside.txt')], destination: copyTarget }, { headers });
+    assert.equal(res.status, 403);
+    res = await copy({ paths: [copyFileA], destination: file }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /不是目录/);
+    res = await copy({ paths: [copyFileA, copyFileA], destination: copyTarget }, { headers });
+    assert.equal(res.status, 400);
+    res = await copy({ paths: [copySource, copyFileA], destination: copyTarget }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /包含另一个/);
+    res = await copy({ paths: [], destination: copyTarget }, { headers });
+    assert.equal(res.status, 400);
+    res = await copy({ paths: [copyFileA] }, { headers });
+    assert.equal(res.status, 400);
+    res = await copy({
+      paths: Array.from({ length: 101 }, (_, i) => path.join(copySource, `bulk-${i}.txt`)),
+      destination: copyTarget,
+    }, { headers });
+    assert.equal(res.status, 400);
+
+    // 符号链接不复制
+    const link = path.join(copySource, 'link.txt');
+    await fs.symlink(copyFileA, link);
+    res = await copy({ paths: [link], destination: copyTarget }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /符号链接/);
+    assert.deepEqual((await fs.readdir(copyTarget)).sort(), ['copy-a.txt', 'tree']);
   });
 
   await t.test('CLI exits cleanly when the downstream pipe closes early', async () => {
@@ -675,6 +765,35 @@ test('rename cannot expose blocked directories', { timeout: 20000 }, async (t) =
     res = await move({ paths: [plain], destination: path.join(home, 'Library') });
     assert.equal(res.status, 200, '普通文件应能移入 Library');
     assert.equal(await fs.readFile(path.join(home, 'Library', 'report.txt'), 'utf8'), 'plain');
+  });
+
+  await t.test('copying a directory cannot duplicate blocked content', async () => {
+    // 复制同样会让受保护内容多出一份可读副本，必须和搬走一样先拒绝
+    const documents = path.join(home, 'Documents');
+    await fs.mkdir(documents, { recursive: true });
+    const copy = (body) => fetch(`${url}api/copy`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+
+    let res = await copy({ paths: [path.join(home, 'Library')], destination: documents });
+    assert.equal(res.status, 403, '含有屏蔽子目录的目录不得被复制');
+    res = await copy({
+      paths: [path.join(home, 'Library', 'Application Support')],
+      destination: documents,
+    });
+    assert.equal(res.status, 403, '含有 TCC 数据库的目录不得被复制');
+    res = await copy({
+      paths: [path.join(home, 'Library', 'Keychains')],
+      destination: documents,
+    });
+    assert.equal(res.status, 403);
+
+    // 复制到屏蔽目录里同样不行
+    res = await copy({ paths: [documents], destination: path.join(home, 'Library', 'Keychains') });
+    assert.equal(res.status, 403);
+
+    assert.deepEqual((await fs.readdir(documents)).sort(), []);
+    await fs.access(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
   });
 
   await t.test('deleting a directory cannot destroy blocked content', async () => {

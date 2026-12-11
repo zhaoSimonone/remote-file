@@ -575,6 +575,134 @@ async function handleMove(req, res) {
   return sendJSON(res, 200, { ok: true, destination: destination.path, moved });
 }
 
+/* 复制不动源文件，但会把内容落到新的绝对路径上，所以沿用移动接口的护栏：
+   含屏蔽子树的目录、符号链接、嵌套选择一律先拒绝，再动磁盘。
+   与移动的差别是源必须保留：先复制到同目录的临时名，成功后再改名，
+   中途失败不会留下半截文件，目标名也不会提前出现。 */
+async function handleCopy(req, res) {
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
+  let body;
+  try {
+    body = await readJSONBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+
+  const rawPaths = Array.isArray(body.paths)
+    ? body.paths
+    : typeof body.path === 'string' ? [body.path] : [];
+  const destinationInput = typeof body.destination === 'string' ? body.destination : '';
+  if (!rawPaths.length || rawPaths.some((item) => typeof item !== 'string') || !destinationInput) {
+    return sendJSON(res, 400, { error: '缺少待复制路径或目标目录' });
+  }
+  if (rawPaths.length > 100) {
+    return sendJSON(res, 400, { error: '一次最多复制 100 个条目' });
+  }
+
+  const uniqueInputs = [...new Set(rawPaths)];
+  if (uniqueInputs.length !== rawPaths.length) {
+    return sendJSON(res, 400, { error: '待复制路径不能重复' });
+  }
+
+  let destination;
+  try {
+    destination = await resolveSafeEntry(destinationInput);
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+  if (!destination.stat.isDirectory()) {
+    return sendJSON(res, 400, { error: '目标路径不是目录' });
+  }
+
+  const sources = [];
+  try {
+    for (const input of uniqueInputs) sources.push(await resolveSafeEntry(input));
+  } catch (e) {
+    return sendJSON(res, e.code || 500, { error: e.message });
+  }
+
+  if (sources.some(({ path: source }) => ROOTS.includes(source))) {
+    return sendJSON(res, 403, { error: '不能复制允许的根目录' });
+  }
+  // 复制会让受保护内容多出一份可读副本，和搬走是同一类绕过
+  for (const { path: source } of sources) {
+    if (containsBlocked(source)) {
+      return sendJSON(res, 403, { error: '该目录包含受保护内容，不支持复制' });
+    }
+  }
+  for (let i = 0; i < sources.length; i += 1) {
+    for (let j = i + 1; j < sources.length; j += 1) {
+      if (sources[i].stat.isDirectory() && isUnder(sources[j].path, sources[i].path)) {
+        return sendJSON(res, 400, { error: '待复制目录不能包含另一个待复制条目' });
+      }
+      if (sources[j].stat.isDirectory() && isUnder(sources[i].path, sources[j].path)) {
+        return sendJSON(res, 400, { error: '待复制目录不能包含另一个待复制条目' });
+      }
+    }
+  }
+
+  const copies = [];
+  const targets = new Set();
+  for (const source of sources) {
+    if (source.stat.isDirectory() && isUnder(destination.path, source.path)) {
+      return sendJSON(res, 400, { error: '不能把文件夹复制到自身或其子目录中' });
+    }
+    const target = path.join(destination.path, path.basename(source.path));
+    if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target) || containsBlocked(target)) {
+      return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+    }
+    if (targets.has(target)) {
+      return sendJSON(res, 409, { error: '复制目标名称重复' });
+    }
+    targets.add(target);
+    try {
+      await withTimeout(fsp.lstat(target), 8000, '检查目标');
+      return sendJSON(res, 409, { error: `目标已存在：${path.basename(target)}` });
+    } catch (e) {
+      if (e.code === 504) return sendJSON(res, 504, { error: e.message });
+      if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查复制目标' });
+    }
+    copies.push({ source: source.path, target, isDir: source.stat.isDirectory() });
+  }
+
+  const copied = [];
+  for (const item of copies) {
+    const staging = path.join(
+      path.dirname(item.target),
+      `.fb-copy-${process.pid}-${Date.now()}-${path.basename(item.target)}`
+    );
+    let copying;
+    try {
+      copying = fsp.cp(item.source, staging, {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+        preserveTimestamps: true,
+      });
+      await withTimeout(copying, 300000, '复制');
+      await withTimeout(fsp.rename(staging, item.target), 15000, '复制');
+      copied.push({ source: item.source, target: item.target });
+    } catch (e) {
+      // 超时后 cp 可能还在后台写，等它结束再清理，否则会删掉写了一半的目录
+      Promise.resolve(copying).catch(() => {})
+        .then(() => fsp.rm(staging, { recursive: true, force: true }))
+        .catch(() => {});
+      if (e.code === 'EEXIST' || e.code === 'ENOTEMPTY') {
+        return sendJSON(res, 409, { error: '目标位置已存在同名文件或文件夹', copied });
+      }
+      return sendJSON(res, e.code === 504 ? 504 : 500, {
+        error: e.code === 504 ? e.message : '复制失败：' + e.message,
+        copied,
+      });
+    }
+  }
+
+  return sendJSON(res, 200, { ok: true, destination: destination.path, copied });
+}
+
 /* 删除是永久性的，没有回收站可还原，因此沿用移动接口的全部护栏：
    根目录、含屏蔽子树的目录、符号链接、嵌套选择一律先拒绝，再动磁盘。 */
 async function handleDelete(req, res) {
@@ -1203,10 +1331,11 @@ const server = http.createServer(async (req, res) => {
   const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
   const isMoveEndpoint = urlObj.pathname === '/api/move';
   const isUploadEndpoint = urlObj.pathname === '/api/upload';
+  const isCopyEndpoint = urlObj.pathname === '/api/copy';
   const isDeleteEndpoint = urlObj.pathname === '/api/delete';
   const isFavoritesEndpoint = urlObj.pathname === '/api/favorites';
   const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint ||
-    isMoveEndpoint || isUploadEndpoint || isDeleteEndpoint || isFavoritesEndpoint;
+    isMoveEndpoint || isUploadEndpoint || isCopyEndpoint || isDeleteEndpoint || isFavoritesEndpoint;
   // 收藏是唯一同时提供读取（GET）和写入（POST）的接口
   const isFavoritesRead = isFavoritesEndpoint && (req.method === 'GET' || req.method === 'HEAD');
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
@@ -1295,6 +1424,7 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/api/rename') return handleRename(req, res);
   if (urlObj.pathname === '/api/mkdir') return handleMkdir(urlObj, res);
   if (urlObj.pathname === '/api/move') return handleMove(req, res);
+  if (urlObj.pathname === '/api/copy') return handleCopy(req, res);
   if (urlObj.pathname === '/api/delete') return handleDelete(req, res);
   if (isFavoritesEndpoint) {
     return isFavoritesRead ? handleFavoritesGet(res) : handleFavoritesPost(req, res);

@@ -329,10 +329,10 @@
       downloadButton.onclick = (ev) => ev.stopPropagation();
       actions.appendChild(downloadButton);
     }
-    const copyButton = el('button', 'row-copy', '⧉ 复制');
+    const copyButton = el('button', 'row-copy', '⧉ 路径');
     copyButton.type = 'button';
     copyButton.title = '复制完整路径';
-    copyButton.setAttribute('aria-label', `复制 ${e.path}`);
+    copyButton.setAttribute('aria-label', `复制 ${e.path} 的路径`);
     copyButton.onclick = (ev) => {
       ev.stopPropagation();
       copyText(e.path);
@@ -381,7 +381,7 @@
     if (count) {
       box.appendChild(el('span', 'status-pill', `已选 ${count} 项`));
     } else {
-      box.appendChild(el('span', 'status-hint', '点击一行预览文件，勾选后可批量移动'));
+      box.appendChild(el('span', 'status-hint', '点击一行预览文件，勾选后可批量移动、复制'));
     }
   }
 
@@ -390,6 +390,9 @@
     const moveButton = $('#moveSelected');
     moveButton.disabled = count === 0;
     moveButton.textContent = count ? `移动（${count}）` : '移动';
+    const copyButton = $('#copySelected');
+    copyButton.disabled = count === 0;
+    copyButton.textContent = count ? `复制到（${count}）` : '复制到';
     const deleteButton = $('#deleteSelected');
     deleteButton.disabled = count === 0;
     deleteButton.textContent = count ? `删除（${count}）` : '删除';
@@ -589,7 +592,7 @@
       state.selectedEntries.clear();
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
-      $('#hostTag').textContent = `可重命名、创建文件夹、移动和删除文件 · ${state.home}`;
+      $('#hostTag').textContent = `可重命名、创建文件夹、移动、复制和删除文件 · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
       updateNavigationControls();
@@ -740,6 +743,67 @@
     body.moved.forEach((item) => state.selectedEntries.delete(item.source));
     closeMove();
     toast(`已移动 ${body.moved.length} 项`);
+    navigate(state.path || state.home);
+  }
+
+  /* ---------- 复制 ---------- */
+  function openCopy() {
+    const entries = [...state.selectedEntries.values()];
+    if (!entries.length) {
+      toast('请先选择要复制的条目');
+      return;
+    }
+    $('#copyCount').textContent = `已选择 ${entries.length} 项`;
+    const list = $('#copyList');
+    list.innerHTML = '';
+    entries.forEach((entry) => {
+      const item = el('div', 'move-item');
+      item.appendChild(entryIcon(entry));
+      item.appendChild(el('span', '', entry.path));
+      list.appendChild(item);
+    });
+    $('#copyInput').value = state.path || state.home;
+    $('#copyModal').classList.remove('hidden');
+    $('#copyInput').focus();
+    $('#copyInput').select();
+  }
+
+  function closeCopy() {
+    $('#copyModal').classList.add('hidden');
+  }
+
+  async function saveCopy() {
+    const paths = [...state.selectedEntries.keys()];
+    const destination = $('#copyInput').value.trim();
+    if (!paths.length) {
+      closeCopy();
+      return;
+    }
+    if (!destination) {
+      toast('目标文件夹不能为空');
+      return;
+    }
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/copy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ paths, destination }),
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('复制失败：' + e.message);
+      return;
+    }
+    if (!res.ok) {
+      const detail = body.copied?.length ? `（已复制 ${body.copied.length} 项）` : '';
+      toast('复制失败：' + (body.error || res.status) + detail);
+      // 源文件还在，弹窗和勾选都保留，方便改目标路径后重试
+      return;
+    }
+    closeCopy();
+    toast(`已复制 ${body.copied.length} 项到 ${body.destination}`);
     navigate(state.path || state.home);
   }
 
@@ -1540,6 +1604,10 @@
   $('#moveClose').onclick = closeMove;
   $('#moveCancel').onclick = closeMove;
   $('#moveSave').onclick = saveMove;
+  $('#copySelected').onclick = openCopy;
+  $('#copyClose').onclick = closeCopy;
+  $('#copyCancel').onclick = closeCopy;
+  $('#copySave').onclick = saveCopy;
   $('#deleteSelected').onclick = () => openDelete([...state.selectedEntries.values()]);
   $('#deleteClose').onclick = closeDelete;
   $('#deleteCancel').onclick = closeDelete;
@@ -1563,6 +1631,10 @@
     if (ev.key === 'Enter') saveMove();
     if (ev.key === 'Escape') closeMove();
   });
+  $('#copyInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveCopy();
+    if (ev.key === 'Escape') closeCopy();
+  });
   // 只接管 Enter：Escape 交给全局监听，避免同一个按键既关弹窗又关预览
   $('#gotoInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') saveGoto();
@@ -1580,6 +1652,7 @@
       else if (!$('#renameModal').classList.contains('hidden')) closeRename();
       else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
       else if (!$('#moveModal').classList.contains('hidden')) closeMove();
+      else if (!$('#copyModal').classList.contains('hidden')) closeCopy();
       else if (!$('#deleteModal').classList.contains('hidden')) closeDelete();
       else if (!$('#gotoModal').classList.contains('hidden')) closeGoto();
       else closePreview();
