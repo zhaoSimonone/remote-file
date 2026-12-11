@@ -22,6 +22,8 @@ const PORT = parseInt(process.env.PORT || '8787', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 const STATE_DIR = process.env.FB_STATE_DIR || path.join(os.homedir(), '.filbrowser');
 const TOKEN_FILE = path.join(STATE_DIR, 'token');
+const FAVORITES_FILE = process.env.FB_FAVORITES_FILE || path.join(STATE_DIR, 'favorites.json');
+const FAVORITES_MAX = 50;
 // 反代到子路径时使用，例如 FB_BASE_PATH=/remote
 const BASE_PATH = ('/' + (process.env.FB_BASE_PATH || '').replace(/^\/+|\/+$/g, '')).replace(/\/$/, '') || '';
 // 单次上传的大小上限，避免公网服务被写满磁盘（默认 2 GiB）
@@ -648,6 +650,86 @@ async function handleDelete(req, res) {
   return sendJSON(res, 200, { ok: true, deleted });
 }
 
+/* ---------- 收藏 ---------- */
+/* 收藏列表落在 STATE_DIR：它本身在屏蔽名单里，不会被浏览或下载到。
+   读写串行化，避免并发请求互相覆盖。 */
+function readFavorites() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(FAVORITES_FILE, 'utf8'));
+    const list = raw && Array.isArray(raw.favorites) ? raw.favorites : [];
+    return [...new Set(list.filter((p) => typeof p === 'string' && path.isAbsolute(p)))].slice(0, FAVORITES_MAX);
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeFavorites(list) {
+  fs.mkdirSync(path.dirname(FAVORITES_FILE), { recursive: true, mode: 0o700 });
+  const tmp = `${FAVORITES_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ favorites: list }, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, FAVORITES_FILE);
+}
+
+let favoritesChain = Promise.resolve();
+function updateFavorites(mutate) {
+  const run = favoritesChain.then(() => {
+    const result = mutate(readFavorites());
+    if (result.favorites) writeFavorites(result.favorites);
+    return result;
+  });
+  favoritesChain = run.catch(() => {});
+  return run;
+}
+
+function handleFavoritesGet(res) {
+  return sendJSON(res, 200, { favorites: readFavorites() });
+}
+
+async function handleFavoritesPost(req, res) {
+  // 与其他写接口一致：只接受 application/json，挡住跨站"简单请求"形态
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
+  let body;
+  try {
+    body = await readJSONBody(req, 8 * 1024);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+  const input = typeof body.path === 'string' ? body.path : '';
+  const action = body.action === 'remove' ? 'remove' : 'add';
+  if (!input) return sendJSON(res, 400, { error: '缺少路径' });
+
+  // 新增时先校验：只收藏允许范围内真实存在的文件夹。
+  // 取消收藏不校验，失效的收藏（目录已删除或已越界）才能被清掉。
+  let target = null;
+  if (action === 'add') {
+    try {
+      target = await resolveSafeEntry(input);
+    } catch (e) {
+      return sendJSON(res, e.code || 500, { error: e.message });
+    }
+    if (!target.stat.isDirectory()) return sendJSON(res, 400, { error: '只能收藏文件夹' });
+  }
+
+  let result;
+  try {
+    result = await updateFavorites((current) => {
+      if (action === 'remove') {
+        return { favorites: current.filter((p) => p !== input) };
+      }
+      if (current.includes(target.path)) return { favorites: current };
+      if (current.length >= FAVORITES_MAX) return { error: `最多收藏 ${FAVORITES_MAX} 个文件夹` };
+      return { favorites: [...current, target.path] };
+    });
+  } catch (e) {
+    return sendJSON(res, 500, { error: '保存收藏失败：' + e.message });
+  }
+  if (result.error) return sendJSON(res, 400, { error: result.error });
+  return sendJSON(res, 200, { ok: true, favorites: result.favorites });
+}
+
 async function handleUpload(req, urlObj, res) {
   const input = urlObj.searchParams.get('p');
   if (!input) return sendJSON(res, 400, { error: '缺少目标文件路径' });
@@ -1122,8 +1204,11 @@ const server = http.createServer(async (req, res) => {
   const isMoveEndpoint = urlObj.pathname === '/api/move';
   const isUploadEndpoint = urlObj.pathname === '/api/upload';
   const isDeleteEndpoint = urlObj.pathname === '/api/delete';
+  const isFavoritesEndpoint = urlObj.pathname === '/api/favorites';
   const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint ||
-    isMoveEndpoint || isUploadEndpoint || isDeleteEndpoint;
+    isMoveEndpoint || isUploadEndpoint || isDeleteEndpoint || isFavoritesEndpoint;
+  // 收藏是唯一同时提供读取（GET）和写入（POST）的接口
+  const isFavoritesRead = isFavoritesEndpoint && (req.method === 'GET' || req.method === 'HEAD');
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Allow': 'GET, HEAD' });
     return res.end('不支持该操作');
@@ -1144,13 +1229,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 写接口的方法校验放在鉴权之后，避免未授权者通过 405 探测写接口是否存在
-  if (isWriteEndpoint && req.method !== 'POST') {
+  if (isWriteEndpoint && !isFavoritesRead && req.method !== 'POST') {
     res.writeHead(405, { 'Allow': 'POST' });
     return res.end('method not allowed');
   }
 
   // 写操作不接受仅来自 Cookie 的凭据：Cookie 由浏览器自动携带，跨站表单即可触发
-  if (isWriteEndpoint && !hasExplicitCredential(req, urlObj)) {
+  if (isWriteEndpoint && !isFavoritesRead && !hasExplicitCredential(req, urlObj)) {
     return sendJSON(res, 403, { error: '写操作需要显式提供访问令牌' });
   }
 
@@ -1211,6 +1296,9 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/api/mkdir') return handleMkdir(urlObj, res);
   if (urlObj.pathname === '/api/move') return handleMove(req, res);
   if (urlObj.pathname === '/api/delete') return handleDelete(req, res);
+  if (isFavoritesEndpoint) {
+    return isFavoritesRead ? handleFavoritesGet(res) : handleFavoritesPost(req, res);
+  }
   if (urlObj.pathname === '/api/upload') return handleUpload(req, urlObj, res);
   if (urlObj.pathname === '/api/list') return handleList(urlObj, res);
   if (urlObj.pathname === '/api/search') return handleSearch(urlObj, res);

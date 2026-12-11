@@ -221,7 +221,7 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 415);
 
     // 未鉴权时不应泄露写接口存在：应为 401 而不是 405
-    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload', 'api/delete']) {
+    for (const endpoint of ['api/rename', 'api/token', 'api/mkdir', 'api/upload', 'api/delete', 'api/favorites']) {
       assert.equal((await fetch(`${url}${endpoint}`)).status, 401, endpoint);
       assert.equal((await fetch(`${url}${endpoint}`, { method: 'GET' })).status, 401, endpoint);
     }
@@ -494,6 +494,77 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 400);
     res = await del({ paths: Array.from({ length: 101 }, (_, i) => path.join(base, `f${i}`)) }, { headers });
     assert.equal(res.status, 400);
+  });
+
+  await t.test('favorites are stored on the server and survive a restart', async () => {
+    const fav = (body, options = {}) => fetch(`${url}api/favorites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+    const stateFile = path.join(tmp, 'state', 'favorites.json');
+
+    let res = await fetch(`${url}api/favorites`, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).favorites, []);
+
+    // 未鉴权、跨站形态、仅 Cookie 都要拒绝
+    assert.equal((await fetch(`${url}api/favorites`, { headers: { 'X-FB-Token': 'nope' } })).status, 401);
+    assert.equal((await fav({ path: dir })).status, 401);
+    res = await fetch(`${url}api/favorites`, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain', ...headers },
+      body: JSON.stringify({ path: dir }),
+    });
+    assert.equal(res.status, 415);
+    res = await fetch(`${url}api/favorites`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `fbk=${token}` },
+      body: JSON.stringify({ path: dir }),
+    });
+    assert.equal(res.status, 403);
+
+    // 只收藏允许范围内真实存在的文件夹
+    assert.equal((await fav({ path: file }, { headers })).status, 400);
+    assert.equal((await fav({ path: path.join(root, 'missing') }, { headers })).status, 404);
+    assert.equal((await fav({ path: path.join(tmp, 'outside') }, { headers })).status, 403);
+
+    // 收藏落盘，重复收藏不产生重复项
+    res = await fav({ path: dir }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).favorites, [dir]);
+    res = await fav({ path: moveTarget }, { headers });
+    assert.deepEqual((await res.json()).favorites, [dir, moveTarget]);
+    res = await fav({ path: dir }, { headers });
+    assert.deepEqual((await res.json()).favorites, [dir, moveTarget]);
+    assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')).favorites, [dir, moveTarget]);
+    assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600);
+
+    // 重启后仍在：收藏在部署机上，而不是某个浏览器里
+    const second = spawn(process.execPath, [require.resolve('../server')], {
+      env: { ...process.env, FB_TOKEN: token, PORT: '0', HOST: '127.0.0.1',
+        FB_BASE_PATH: '/remote', FB_ROOTS: root, FB_STATE_DIR: path.join(tmp, 'state') },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const secondExited = once(second, 'exit');
+    t.after(async () => { second.kill(); await secondExited; });
+    const secondLines = readline.createInterface({ input: second.stdout });
+    const [secondStartup] = await once(secondLines, 'line');
+    const secondUrl = secondStartup.match(/http:\/\/127\.0\.0\.1:\d+\/remote\//)[0];
+    res = await fetch(`${secondUrl}api/favorites`, { headers });
+    assert.deepEqual((await res.json()).favorites, [dir, moveTarget]);
+
+    // 取消收藏不校验路径：失效的收藏也清得掉
+    res = await fav({ path: '/no/such/dir', action: 'remove' }, { headers });
+    assert.equal(res.status, 200);
+    res = await fav({ path: dir, action: 'remove' }, { headers });
+    assert.deepEqual((await res.json()).favorites, [moveTarget]);
+
+    // 上限 50 个：满了之后拒绝新增，已有列表保持不变
+    const full = Array.from({ length: 50 }, (_, i) => `/full/${i}`);
+    await fs.writeFile(stateFile, JSON.stringify({ favorites: full }));
+    res = await fav({ path: dir }, { headers });
+    assert.equal(res.status, 400);
+    res = await fetch(`${url}api/favorites`, { headers });
+    assert.deepEqual((await res.json()).favorites, full);
   });
 });
 

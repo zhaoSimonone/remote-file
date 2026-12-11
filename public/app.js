@@ -24,6 +24,7 @@
     videoCache: new Map(), activeVideoKey: null, previewEntry: null,
     previewText: null, previewTruncated: false, previewRendered: false,
     textCache: new Map(),
+    favs: [],
   };
 
   /* ---------- 图标 ---------- */
@@ -483,6 +484,97 @@
     });
   }
 
+  /* ---------- 收藏 ---------- */
+  /* 收藏保存在部署机上（STATE_DIR/favorites.json），换设备、换浏览器都能看到同一份 */
+  const STAR_PATH = 'M10 3.4l2 4.2 4.6.6-3.4 3.2.9 4.6L10 13.9l-4.1 2.1.9-4.6L3.4 8.2 8 7.6z';
+  const STAR = stroke20(`<path d="${STAR_PATH}"/>`);
+  const STAR_ON = svgIcon(
+    `<path d="${STAR_PATH}" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>`,
+    20
+  );
+  /* 收藏列表用线性文件夹：颜色跟随文字，高亮行里才不会被黄底吃掉 */
+  const FAV_ICON = stroke20(
+    '<path d="M2.8 6c0-.9.7-1.6 1.6-1.6h3.2c.4 0 .8.2 1.1.5l1 1.1h6.5c.9 0 1.6.7 1.6 1.6v6.8c0 .9-.7 1.6-1.6 1.6H4.4c-.9 0-1.6-.7-1.6-1.6z"/>'
+  );
+
+  const requestFavs = async (body) => {
+    const res = await fetch(`${BASE}/api/favorites`, body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN }, body: JSON.stringify(body) }
+      : { headers: { 'X-FB-Token': TOKEN } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '收藏请求失败');
+    return Array.isArray(data.favorites) ? data.favorites : [];
+  };
+
+  let favBusy = false;
+  async function changeFav(p, action) {
+    if (favBusy) return;
+    favBusy = true;
+    try {
+      state.favs = await requestFavs({ path: p, action });
+      renderFavs();
+      toast(action === 'remove' ? '已取消收藏' : `已收藏：${p}`);
+    } catch (err) {
+      toast('收藏失败：' + err.message);
+    } finally {
+      favBusy = false;
+    }
+  }
+
+  function toggleFav() {
+    const p = state.path;
+    if (!p) return;
+    changeFav(p, state.favs.includes(p) ? 'remove' : 'add');
+  }
+
+  function updateFavToggle() {
+    const button = $('#favToggle');
+    if (!button) return;
+    const on = !!state.path && state.favs.includes(state.path);
+    button.innerHTML = on ? STAR_ON : STAR;
+    button.classList.toggle('on', on);
+    button.title = on ? '取消收藏当前目录' : '收藏当前目录';
+    button.setAttribute('aria-pressed', String(on));
+  }
+
+  function markActiveFav() {
+    document.querySelectorAll('#favs li[data-path]').forEach((li) => {
+      li.classList.toggle('active', li.dataset.path === state.path);
+    });
+  }
+
+  function renderFavs() {
+    const ul = $('#favs');
+    ul.innerHTML = '';
+    if (!state.favs.length) {
+      ul.appendChild(el('li', 'fav-empty', '点工具栏的星标，把当前目录收藏到这里'));
+    }
+    state.favs.forEach((p) => {
+      const li = el('li');
+      li.dataset.path = p;
+      li.title = p;
+      li.appendChild(iconEl('ico', FAV_ICON));
+      li.appendChild(el('span', 'fav-label', p.slice(p.lastIndexOf('/') + 1) || p));
+      const remove = el('button', 'fav-remove', '×');
+      remove.type = 'button';
+      remove.title = '取消收藏';
+      remove.setAttribute('aria-label', `取消收藏 ${p}`);
+      remove.onclick = (ev) => {
+        ev.stopPropagation();
+        changeFav(p, 'remove');
+      };
+      li.appendChild(remove);
+      li.onclick = async () => {
+        // 收藏可能指向已被改名或删除的目录，失败原因要提示出来而不是静默无反应
+        const err = await navigate(p);
+        if (err) toast('无法打开收藏：' + err.message);
+      };
+      ul.appendChild(li);
+    });
+    markActiveFav();
+    updateFavToggle();
+  }
+
   /* ---------- 导航 ---------- */
   /* 成功返回 null，失败返回 Error：调用方大多忽略返回值，
      需要知道结果的（比如路径跳转）据此决定要不要提示 */
@@ -502,6 +594,8 @@
       renderList();
       updateNavigationControls();
       markActiveQuick(state.path);
+      markActiveFav();
+      updateFavToggle();
       if (!state.quickSet.size) { renderQuick(); markActiveQuick(state.path); state.quickSet.add(1); }
       history.replaceState(null, '', accessUrl(state.path));
       return null;
@@ -1434,6 +1528,7 @@
   $('#renameSave').onclick = saveRename;
   $('#goParent').onclick = goParent;
   $('#gotoOpen').onclick = openGoto;
+  $('#favToggle').onclick = toggleFav;
   $('#gotoClose').onclick = closeGoto;
   $('#gotoCancel').onclick = closeGoto;
   $('#gotoSave').onclick = saveGoto;
@@ -1491,9 +1586,12 @@
     }
   });
 
-  api(state.home).then((d) => {
+  api(state.home).then(async (d) => {
     state.roots = d.roots; state.home = d.home;
     renderQuick(); renderTree();
+    // 收藏加载失败不影响浏览：侧栏先按空列表渲染，接口恢复后刷新即可
+    try { state.favs = await requestFavs(); } catch (_) { state.favs = []; }
+    renderFavs();
     navigate(initialPath || d.home);
   }).catch((err) => {
     document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif">打开失败：${err.message}<br><br>请使用带 ?k=密钥 的链接访问。</div>`;

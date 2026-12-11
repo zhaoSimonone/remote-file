@@ -209,6 +209,54 @@ button { cursor: pointer; }
 .tree-label { overflow: hidden; text-overflow: ellipsis; }
 .tree-children { margin-left: 7px; padding-left: 12px; border-left: 1px solid #e8dcae; }
 
+/* 收藏：与快捷访问同构的一行一项，取消按钮只在悬停或聚焦时露出 */
+.favs { list-style: none; padding: 0 2px; }
+.favs li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  overflow: hidden;
+  padding: 7px 9px;
+  border-radius: 6px;
+  color: #74715f;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.favs li:hover { background: rgba(244, 200, 78, .18); color: var(--ink); }
+.favs li.active { background: var(--accent); color: var(--ink); font-weight: 700; }
+.favs li .ico { width: 17px; height: 17px; flex-basis: 17px; color: #a8944a; }
+.favs li.active .ico { color: var(--ink); }
+.fav-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.fav-remove {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a8944a;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+}
+.favs li:hover .fav-remove, .fav-remove:focus-visible { opacity: 1; }
+.fav-remove:hover { background: #fdf1f0; color: #8f3a35; }
+.favs li.fav-empty {
+  display: block;
+  padding: 7px 9px;
+  color: #a9a286;
+  cursor: default;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.favs li.fav-empty:hover { background: none; color: #a9a286; }
+#favToggle svg { display: block; width: 16px; height: 16px; }
+#favToggle.on { border-color: var(--accent-deep); background: var(--accent-soft); color: #886c13; }
+
 .main {
   display: flex;
   flex: 1 1 auto;
@@ -840,6 +888,10 @@ button { cursor: pointer; }
     background: var(--surface);
   }
   .quick li.active { border-color: var(--accent-deep); }
+  .favs { display: flex; gap: 6px; width: max-content; padding: 0; margin-top: 6px; }
+  .favs li { flex: 0 0 auto; border: 1px solid #eadfbd; background: var(--surface); }
+  .favs li.active { border-color: var(--accent-deep); }
+  .favs li.fav-empty { display: none; }
   /* 窄屏下预览改为全屏浮层，不再和列表抢宽度 */
   .preview {
     position: fixed;
@@ -866,7 +918,7 @@ button { cursor: pointer; }
   /* 面包屑与操作按钮各占一行，避免互相挤压 */
   .crumbrow { flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
   .crumbs { flex: 1 1 100%; }
-  .crumb-actions { flex: 1 1 100%; }
+  .crumb-actions { flex: 1 1 100%; flex-wrap: wrap; }
   .listing { padding: 4px 7px 32px; }
   .status { padding: 7px 12px; }
   .status-hint { display: none; }
@@ -889,6 +941,8 @@ button { cursor: pointer; }
   .icon-button { width: 38px; }
   .crumbs a { padding: 7px 6px; }
   .quick li { padding: 9px 12px; }
+  .favs li { padding: 9px 12px; }
+  .fav-remove { opacity: 1; width: 26px; height: 26px; }
   .tree-row { padding: 8px 7px; }
   .pv-tools .icon-button { width: 40px; min-height: 40px; }
   /* iOS Safari 聚焦小于 16px 的输入框会自动放大整个页面 */
