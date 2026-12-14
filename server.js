@@ -13,6 +13,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
 const { Transform } = require('stream');
 
@@ -39,6 +40,20 @@ const MAX_UPLOAD_BYTES = (() => {
   }
   return parsed;
 })();
+// 单次解压后的总大小上限，避免压缩炸弹把磁盘写满（默认 2 GiB）
+const MAX_EXTRACT_BYTES = (() => {
+  const fallback = 2 * 1024 * 1024 * 1024;
+  const raw = process.env.FB_MAX_EXTRACT_BYTES;
+  if (!raw) return fallback;
+  const parsed = Math.floor(Number(raw));
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    console.warn(`[fb] FB_MAX_EXTRACT_BYTES="${raw}" 无效，回退到默认 2 GiB`);
+    return fallback;
+  }
+  return parsed;
+})();
+// 单个压缩包最多包含的条目数
+const ZIP_MAX_ENTRIES = 20000;
 
 // 令牌为可变状态：启动时读取，运行期可更新并落盘
 let TOKEN = '';
@@ -387,6 +402,70 @@ async function resolveSafeEntry(input) {
   return { path: target, stat };
 }
 
+/* ---------- 同名冲突：自动加 -V1、-V2 后缀 ---------- */
+/* 落点必须既在允许的根目录内，又不在屏蔽名单里，也不是屏蔽目录的祖先 */
+const isWritableTarget = (p) =>
+  ROOTS.some((r) => isUnder(p, r)) && !isBlocked(p) && !containsBlocked(p);
+
+/* 后缀插在扩展名之前，文件夹没有扩展名就直接追加 */
+function versionedName(name, n, isDir) {
+  const ext = isDir ? '' : path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  const suffix = `-V${n}${ext}`;
+  const chars = Array.from(stem);
+  // 名称本身已接近 255 字节时截断主干，避免生成根本创建不了的文件名
+  while (chars.length && Buffer.byteLength(chars.join('') + suffix, 'utf8') > 255) chars.pop();
+  return chars.join('') + suffix;
+}
+
+async function pathExists(p) {
+  try {
+    await withTimeout(fsp.lstat(p), 8000, '检查目标');
+    return true;
+  } catch (e) {
+    if (e.code === 'ENOENT') return false;
+    if (e.code === 504) throw e;
+    throw Object.assign(new Error('无法检查目标路径'), { code: 403 });
+  }
+}
+
+/* reserved 里是本次请求已经占用的落点，避免同一批条目互相撞名 */
+async function findFreeName(dir, name, isDir, reserved) {
+  for (let n = 1; n <= 999; n += 1) {
+    const candidate = versionedName(name, n, isDir);
+    if (reserved && reserved.has(path.join(dir, candidate))) continue;
+    if (!await pathExists(path.join(dir, candidate))) return candidate;
+  }
+  throw Object.assign(new Error('同名条目过多，无法生成新名称'), { code: 409 });
+}
+
+/* 目标名在检查之后可能被别人占用：文件用 link 独占创建（已存在会 EEXIST），
+   目录没有独占创建的手段，只能靠 rename */
+async function placeExclusive(from, to, isDir, label) {
+  if (isDir) {
+    await withTimeout(fsp.rename(from, to), 15000, label);
+    return;
+  }
+  let linked = false;
+  try {
+    await withTimeout(fsp.link(from, to), 15000, label);
+    linked = true;
+  } catch (err) {
+    // 文件系统不支持硬链接时退回 rename
+    if (!['EPERM', 'EXDEV', 'ENOTSUP', 'EMLINK'].includes(err.code)) throw err;
+  }
+  if (!linked) {
+    await withTimeout(fsp.rename(from, to), 15000, label);
+    return;
+  }
+  try {
+    await withTimeout(fsp.unlink(from), 15000, label);
+  } catch (e) {
+    await fsp.unlink(to).catch(() => {});
+    throw e;
+  }
+}
+
 async function handleMkdir(urlObj, res) {
   const input = urlObj.searchParams.get('p');
   if (!input) return sendJSON(res, 400, { error: '缺少目标目录路径' });
@@ -578,7 +657,8 @@ async function handleMove(req, res) {
 /* 复制不动源文件，但会把内容落到新的绝对路径上，所以沿用移动接口的护栏：
    含屏蔽子树的目录、符号链接、嵌套选择一律先拒绝，再动磁盘。
    与移动的差别是源必须保留：先复制到同目录的临时名，成功后再改名，
-   中途失败不会留下半截文件，目标名也不会提前出现。 */
+   中途失败不会留下半截文件，目标名也不会提前出现。
+   目标已存在时不覆盖，自动换成 xxx-V1、xxx-V2 这样的新名字。 */
 async function handleCopy(req, res) {
   if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
     return sendJSON(res, 415, { error: '只接受 application/json' });
@@ -645,27 +725,30 @@ async function handleCopy(req, res) {
   }
 
   const copies = [];
-  const targets = new Set();
-  for (const source of sources) {
-    if (source.stat.isDirectory() && isUnder(destination.path, source.path)) {
-      return sendJSON(res, 400, { error: '不能把文件夹复制到自身或其子目录中' });
+  const reserved = new Set();
+  try {
+    for (const source of sources) {
+      if (source.stat.isDirectory() && isUnder(destination.path, source.path)) {
+        return sendJSON(res, 400, { error: '不能把文件夹复制到自身或其子目录中' });
+      }
+      const isDir = source.stat.isDirectory();
+      const name = path.basename(source.path);
+      // 先按原名把关：原名落在屏蔽范围内就直接拒绝，不能靠加后缀把受保护内容复制出来
+      let target = path.join(destination.path, name);
+      if (!isWritableTarget(target)) {
+        return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+      }
+      if (reserved.has(target) || await pathExists(target)) {
+        target = path.join(destination.path, await findFreeName(destination.path, name, isDir, reserved));
+        if (!isWritableTarget(target)) {
+          return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
+        }
+      }
+      reserved.add(target);
+      copies.push({ source: source.path, target, isDir });
     }
-    const target = path.join(destination.path, path.basename(source.path));
-    if (!ROOTS.some((r) => isUnder(target, r)) || isBlocked(target) || containsBlocked(target)) {
-      return sendJSON(res, 403, { error: '目标路径不在允许范围内' });
-    }
-    if (targets.has(target)) {
-      return sendJSON(res, 409, { error: '复制目标名称重复' });
-    }
-    targets.add(target);
-    try {
-      await withTimeout(fsp.lstat(target), 8000, '检查目标');
-      return sendJSON(res, 409, { error: `目标已存在：${path.basename(target)}` });
-    } catch (e) {
-      if (e.code === 504) return sendJSON(res, 504, { error: e.message });
-      if (e.code !== 'ENOENT') return sendJSON(res, 403, { error: '无法检查复制目标' });
-    }
-    copies.push({ source: source.path, target, isDir: source.stat.isDirectory() });
+  } catch (e) {
+    return sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: e.message });
   }
 
   const copied = [];
@@ -683,7 +766,7 @@ async function handleCopy(req, res) {
         preserveTimestamps: true,
       });
       await withTimeout(copying, 300000, '复制');
-      await withTimeout(fsp.rename(staging, item.target), 15000, '复制');
+      await placeExclusive(staging, item.target, item.isDir, '复制');
       copied.push({ source: item.source, target: item.target });
     } catch (e) {
       // 超时后 cp 可能还在后台写，等它结束再清理，否则会删掉写了一半的目录
@@ -776,6 +859,302 @@ async function handleDelete(req, res) {
   }
 
   return sendJSON(res, 200, { ok: true, deleted });
+}
+
+/* ---------- ZIP 解压 ---------- */
+/* 只支持 ZIP：store 与 deflate 都由 Node 自带的 zlib 处理，不依赖系统命令。
+   护栏与复制一致（路径白名单、屏蔽名单、不覆盖、同名加 -V1 后缀），外加压缩包自身的安全检查：
+   绝对路径、.. 穿越、加密和不支持的压缩方式在动磁盘之前就整包拒绝；
+   符号链接、特殊文件和会落到屏蔽路径的条目跳过并如实报告。
+   先解压到目标目录里的暂存目录，全部成功后再逐个落到最终名字，中途失败不留半截文件。 */
+const ZIP_EOCD = 0x06054b50;
+const ZIP_EOCD64 = 0x06064b50;
+const ZIP_EOCD64_LOCATOR = 0x07064b50;
+const ZIP_CENTRAL = 0x02014b50;
+const ZIP_LOCAL = 0x04034b50;
+
+const zipError = (message, code = 400) => Object.assign(new Error(message), { code });
+
+const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+let legacyNameDecoder = null;
+/* 没打 UTF-8 标记的包多半是 Windows 中文包（GBK），按 UTF-8 严格解码失败就退回 GB18030 */
+function decodeZipName(buf, flags) {
+  if (flags & 0x0800) return buf.toString('utf8');
+  try { return utf8Strict.decode(buf); } catch (_) { /* 交给 GB18030 */ }
+  if (!legacyNameDecoder) {
+    try { legacyNameDecoder = new TextDecoder('gb18030'); }
+    catch (_) { legacyNameDecoder = new TextDecoder('latin1'); }
+  }
+  return legacyNameDecoder.decode(buf);
+}
+
+/* 压缩包里的路径一律当相对路径处理：绝对路径、盘符和 .. 穿越都视为恶意条目 */
+function zipSegments(rawName) {
+  if (!rawName || rawName.includes('\0')) return null;
+  if (rawName.startsWith('/') || /^[A-Za-z]:/.test(rawName)) return null;
+  const segments = rawName.split('/').filter((seg) => seg && seg !== '.');
+  return segments.length && !segments.includes('..') ? segments : null;
+}
+
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+function crc32Update(value, buf) {
+  let c = ~value;
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return ~c >>> 0;
+}
+/* Node 20.15+/22.2+ 自带 zlib.crc32，比逐字节实现快得多；更早的版本退回上面的实现 */
+const updateCrc = typeof zlib.crc32 === 'function'
+  ? (value, buf) => zlib.crc32(buf, value)
+  : crc32Update;
+
+async function readZipEntries(handle, fileSize) {
+  const tailLen = Math.min(fileSize, 22 + 65535);
+  if (tailLen < 22) throw zipError('不是有效的 ZIP 文件');
+  const tail = Buffer.alloc(tailLen);
+  await handle.read(tail, 0, tailLen, fileSize - tailLen);
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i -= 1) {
+    if (tail.readUInt32LE(i) === ZIP_EOCD) { eocd = i; break; }
+  }
+  if (eocd < 0) throw zipError('不是有效的 ZIP 文件');
+
+  let entryCount = tail.readUInt16LE(eocd + 10);
+  let cdSize = tail.readUInt32LE(eocd + 12);
+  let cdOffset = tail.readUInt32LE(eocd + 16);
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    // ZIP64 的真实数值在 EOCD64 记录里，它的定位器紧挨在 EOCD 之前
+    const locator = eocd - 20;
+    if (locator < 0 || tail.readUInt32LE(locator) !== ZIP_EOCD64_LOCATOR) {
+      throw zipError('ZIP64 索引损坏');
+    }
+    const record = Buffer.alloc(56);
+    const { bytesRead } = await handle.read(record, 0, 56, Number(tail.readBigUInt64LE(locator + 8)));
+    if (bytesRead < 56 || record.readUInt32LE(0) !== ZIP_EOCD64) throw zipError('ZIP64 索引损坏');
+    entryCount = Number(record.readBigUInt64LE(32));
+    cdSize = Number(record.readBigUInt64LE(40));
+    cdOffset = Number(record.readBigUInt64LE(48));
+  }
+  if (entryCount > ZIP_MAX_ENTRIES) {
+    throw zipError(`压缩包条目过多（最多 ${ZIP_MAX_ENTRIES} 个）`, 413);
+  }
+  if (cdSize > 64 * 1024 * 1024 || cdOffset + cdSize > fileSize) throw zipError('ZIP 中央目录损坏');
+
+  const cd = Buffer.alloc(cdSize);
+  const { bytesRead: cdBytes } = await handle.read(cd, 0, cdSize, cdOffset);
+  if (cdBytes < cdSize) throw zipError('ZIP 中央目录损坏');
+
+  const entries = [];
+  let pos = 0;
+  while (pos + 46 <= cd.length) {
+    if (cd.readUInt32LE(pos) !== ZIP_CENTRAL) break;
+    const host = cd.readUInt16LE(pos + 4) >> 8;
+    const flags = cd.readUInt16LE(pos + 8);
+    const method = cd.readUInt16LE(pos + 10);
+    const crc = cd.readUInt32LE(pos + 16);
+    let compSize = cd.readUInt32LE(pos + 20);
+    let uncompSize = cd.readUInt32LE(pos + 24);
+    const nameLen = cd.readUInt16LE(pos + 28);
+    const extraLen = cd.readUInt16LE(pos + 30);
+    const commentLen = cd.readUInt16LE(pos + 32);
+    const externalAttrs = cd.readUInt32LE(pos + 38);
+    let localOffset = cd.readUInt32LE(pos + 42);
+    const nameEnd = pos + 46 + nameLen;
+    const extraEnd = nameEnd + extraLen;
+    if (extraEnd + commentLen > cd.length) throw zipError('ZIP 中央目录损坏');
+    const name = decodeZipName(cd.subarray(pos + 46, nameEnd), flags);
+    const extra = cd.subarray(nameEnd, extraEnd);
+    if (uncompSize === 0xffffffff || compSize === 0xffffffff || localOffset === 0xffffffff) {
+      for (let ep = 0; ep + 4 <= extra.length;) {
+        const size = extra.readUInt16LE(ep + 2);
+        if (ep + 4 + size > extra.length) break;
+        if (extra.readUInt16LE(ep) !== 0x0001) { ep += 4 + size; continue; }
+        const wanted = [uncompSize, compSize, localOffset].map((value) => value === 0xffffffff);
+        let at = ep + 4;
+        if (at + wanted.filter(Boolean).length * 8 > extra.length) throw zipError('ZIP64 扩展字段损坏');
+        if (wanted[0]) { uncompSize = Number(extra.readBigUInt64LE(at)); at += 8; }
+        if (wanted[1]) { compSize = Number(extra.readBigUInt64LE(at)); at += 8; }
+        if (wanted[2]) { localOffset = Number(extra.readBigUInt64LE(at)); at += 8; }
+        break;
+      }
+    }
+    // 只有 Unix 系的包才带 Unix 权限位；DOS 包靠目录属性位区分文件夹
+    const mode = host === 3 || host === 19 ? externalAttrs >>> 16 : 0;
+    entries.push({
+      name,
+      flags,
+      method,
+      crc,
+      compSize,
+      uncompSize,
+      localOffset,
+      mode,
+      isDir: name.endsWith('/') || (mode & 0xf000) === 0x4000 ||
+        (host === 0 && (externalAttrs & 0x10) !== 0),
+    });
+    pos = extraEnd + commentLen;
+  }
+  return entries;
+}
+
+async function writeZipEntry(handle, archivePath, fileSize, entry, target) {
+  const header = Buffer.alloc(30);
+  const { bytesRead } = await handle.read(header, 0, 30, entry.localOffset);
+  if (bytesRead < 30 || header.readUInt32LE(0) !== ZIP_LOCAL) throw zipError('ZIP 条目头损坏');
+  // 数据区起点只能靠本地头的两个长度字段算，尺寸则一律以中央目录为准
+  const dataStart = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+  const dataEnd = dataStart + entry.compSize;
+  if (dataEnd > fileSize) throw zipError('ZIP 条目越界');
+
+  if (entry.compSize === 0) {
+    await withTimeout(fsp.writeFile(target, Buffer.alloc(0), { flag: 'wx' }), 15000, '写入文件');
+    if (entry.uncompSize !== 0 || entry.crc !== 0) throw zipError('压缩包内容已损坏');
+    return;
+  }
+
+  let written = 0;
+  let checksum = 0;
+  const guard = new Transform({
+    transform(chunk, _enc, cb) {
+      written += chunk.length;
+      if (written > MAX_EXTRACT_BYTES) { cb(zipError('解压后的大小超过上限', 413)); return; }
+      checksum = updateCrc(checksum, chunk);
+      cb(null, chunk);
+    },
+  });
+  const source = fs.createReadStream(archivePath, {
+    fd: handle.fd,
+    start: dataStart,
+    end: dataEnd - 1,
+    autoClose: false,
+  });
+  const output = fs.createWriteStream(target, { flags: 'wx' });
+  const stages = entry.method === 8 ? [source, zlib.createInflateRaw(), guard] : [source, guard];
+  try {
+    await withTimeout(pipeline(...stages, output), 300000, '解压');
+  } catch (e) {
+    source.destroy();
+    output.destroy();
+    throw e;
+  }
+  if (written !== entry.uncompSize || checksum !== entry.crc) throw zipError('压缩包内容已损坏');
+}
+
+async function handleExtract(req, res) {
+  // 与其他写接口保持一致：只接受 application/json，挡住跨站"简单请求"形态的 CSRF
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return sendJSON(res, 415, { error: '只接受 application/json' });
+  }
+  let body;
+  try {
+    body = await readJSONBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJSON(res, e.code || 400, { error: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+
+  const sourceInput = typeof body.path === 'string' ? body.path : '';
+  if (!sourceInput) return sendJSON(res, 400, { error: '缺少压缩包路径' });
+
+  let archive;
+  let destination;
+  try {
+    archive = await resolveSafeEntry(sourceInput);
+    if (!archive.stat.isFile()) return sendJSON(res, 400, { error: '只能解压文件' });
+    // 不填目标目录时，解压到压缩包所在的目录
+    destination = await resolveSafeEntry(
+      typeof body.destination === 'string' && body.destination
+        ? body.destination
+        : path.dirname(archive.path),
+    );
+  } catch (e) {
+    return sendJSON(res, Number.isInteger(e.code) ? e.code : 500, { error: e.message });
+  }
+  if (!destination.stat.isDirectory()) return sendJSON(res, 400, { error: '目标路径不是目录' });
+
+  let handle;
+  let staging;
+  try {
+    handle = await withTimeout(fsp.open(archive.path, 'r'), 15000, '打开压缩包');
+    const entries = await readZipEntries(handle, archive.stat.size);
+
+    const plan = [];
+    const skipped = [];
+    let total = 0;
+    for (const entry of entries) {
+      if (entry.flags & 0x0001) throw zipError('不支持加密的压缩包');
+      if (entry.method !== 0 && entry.method !== 8) {
+        throw zipError(`不支持的压缩方式（${entry.method}）`);
+      }
+      const segments = zipSegments(entry.name);
+      if (!segments) throw zipError(`压缩包含有非法路径：${entry.name}`);
+      const type = entry.mode & 0xf000;
+      if (type === 0xa000) { skipped.push({ name: entry.name, reason: '符号链接' }); continue; }
+      if (type && type !== 0x8000 && type !== 0x4000) {
+        skipped.push({ name: entry.name, reason: '特殊文件' });
+        continue;
+      }
+      if (!isWritableTarget(path.join(destination.path, ...segments))) {
+        skipped.push({ name: entry.name, reason: '目标路径不在允许范围内' });
+        continue;
+      }
+      total += entry.uncompSize;
+      if (total > MAX_EXTRACT_BYTES) throw zipError('解压后的大小超过上限', 413);
+      plan.push({ entry, segments, isDir: entry.isDir });
+    }
+    if (!plan.length) return sendJSON(res, 400, { error: '压缩包里没有可解压的内容' });
+
+    staging = await withTimeout(fsp.mkdtemp(path.join(destination.path, '.fb-extract-')), 15000, '创建暂存目录');
+    const staged = new Set();
+    for (const item of plan) {
+      const parentDir = path.join(staging, ...item.segments.slice(0, -1));
+      await withTimeout(fsp.mkdir(parentDir, { recursive: true }), 15000, '创建目录');
+      const leaf = item.segments[item.segments.length - 1];
+      let target = path.join(parentDir, leaf);
+      if (staged.has(target)) {
+        target = path.join(parentDir, await findFreeName(parentDir, leaf, item.isDir, staged));
+      }
+      staged.add(target);
+      // 目录条目可能重复出现，也可能排在子文件之后，递归创建才能容忍这两种顺序
+      if (item.isDir) {
+        await withTimeout(fsp.mkdir(target, { recursive: true }), 15000, '创建目录');
+      } else {
+        await writeZipEntry(handle, archive.path, archive.stat.size, item.entry, target);
+      }
+    }
+
+    const extracted = [];
+    const taken = new Set();
+    const topNames = await withTimeout(fsp.readdir(staging), 15000, '读取目录');
+    for (const name of topNames.sort()) {
+      const from = path.join(staging, name);
+      const isDir = (await fsp.lstat(from)).isDirectory();
+      const original = path.join(destination.path, name);
+      const finalName = taken.has(original) || await pathExists(original)
+        ? await findFreeName(destination.path, name, isDir, taken)
+        : name;
+      const to = path.join(destination.path, finalName);
+      taken.add(to);
+      await placeExclusive(from, to, isDir, '解压');
+      extracted.push({ name: finalName, path: to });
+    }
+    return sendJSON(res, 200, { ok: true, destination: destination.path, extracted, skipped });
+  } catch (e) {
+    const known = Number.isInteger(e.code);
+    return sendJSON(res, known ? e.code : 500, {
+      error: known ? e.message : '解压失败：' + e.message,
+    });
+  } finally {
+    if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (handle) await handle.close().catch(() => {});
+  }
 }
 
 /* ---------- 收藏 ---------- */
@@ -1327,7 +1706,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录、移动、上传与删除是受鉴权保护的 POST 接口
+  // 文件读取仅允许 GET/HEAD；令牌轮换、改名、建目录、移动、复制、上传、删除与解压是受鉴权保护的 POST 接口
   const isTokenEndpoint = urlObj.pathname === '/api/token';
   const isRenameEndpoint = urlObj.pathname === '/api/rename';
   const isMkdirEndpoint = urlObj.pathname === '/api/mkdir';
@@ -1335,9 +1714,11 @@ const server = http.createServer(async (req, res) => {
   const isUploadEndpoint = urlObj.pathname === '/api/upload';
   const isCopyEndpoint = urlObj.pathname === '/api/copy';
   const isDeleteEndpoint = urlObj.pathname === '/api/delete';
+  const isExtractEndpoint = urlObj.pathname === '/api/extract';
   const isFavoritesEndpoint = urlObj.pathname === '/api/favorites';
   const isWriteEndpoint = isTokenEndpoint || isRenameEndpoint || isMkdirEndpoint ||
-    isMoveEndpoint || isUploadEndpoint || isCopyEndpoint || isDeleteEndpoint || isFavoritesEndpoint;
+    isMoveEndpoint || isUploadEndpoint || isCopyEndpoint || isDeleteEndpoint || isExtractEndpoint ||
+    isFavoritesEndpoint;
   // 收藏是唯一同时提供读取（GET）和写入（POST）的接口
   const isFavoritesRead = isFavoritesEndpoint && (req.method === 'GET' || req.method === 'HEAD');
   if (!isWriteEndpoint && req.method !== 'GET' && req.method !== 'HEAD') {
@@ -1428,6 +1809,7 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/api/move') return handleMove(req, res);
   if (urlObj.pathname === '/api/copy') return handleCopy(req, res);
   if (urlObj.pathname === '/api/delete') return handleDelete(req, res);
+  if (urlObj.pathname === '/api/extract') return handleExtract(req, res);
   if (isFavoritesEndpoint) {
     return isFavoritesRead ? handleFavoritesGet(res) : handleFavoritesPost(req, res);
   }

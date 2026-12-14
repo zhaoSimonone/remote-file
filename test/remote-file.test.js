@@ -6,10 +6,73 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
+const zlib = require('node:zlib');
 const { spawn, execFile } = require('node:child_process');
 const { once } = require('node:events');
 const readline = require('node:readline');
 const { promisify } = require('node:util');
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/* 测试用的最小 ZIP 写入器：条目形如 { name, data, method, mode, dir } */
+function buildZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const raw = Buffer.from(entry.data || '');
+    const deflated = entry.method === 'deflate';
+    const payload = deflated ? zlib.deflateRawSync(raw) : raw;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(deflated ? 8 : 0, 8);
+    local.writeUInt32LE(crc32(raw), 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(deflated ? 8 : 0, 10);
+    central.writeUInt32LE(crc32(raw), 16);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    const mode = entry.mode ?? (entry.dir ? 0o40755 : 0o100644);
+    central.writeUInt32LE((mode << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBuf, payload);
+    centrals.push(central, nameBuf);
+    offset += local.length + nameBuf.length + payload.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
 
 test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'remote-file-test-')));
@@ -417,7 +480,7 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal(res.status, 403);
   });
 
-  await t.test('copy is authenticated, keeps the source, and does not overwrite', async () => {
+  await t.test('copy is authenticated, keeps the source, and suffixes duplicate names', async () => {
     const copy = (body, options = {}) => fetch(`${url}api/copy`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
@@ -465,12 +528,38 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     // 暂存名不能留在目标目录里
     assert.deepEqual((await fs.readdir(copyTarget)).sort(), ['copy-a.txt', 'tree']);
 
-    // 同名目标不覆盖，源目录里也不允许原地复制
+    // 同名目标不覆盖：自动换成 -V1、-V2，文件后缀加在扩展名之前，目录直接追加
+    res = await copy({ paths: [copyFileA, copyTree], destination: copyTarget }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).copied, [
+      { source: copyFileA, target: path.join(copyTarget, 'copy-a-V1.txt') },
+      { source: copyTree, target: path.join(copyTarget, 'tree-V1') },
+    ]);
     res = await copy({ paths: [copyFileA], destination: copyTarget }, { headers });
-    assert.equal(res.status, 409);
-    assert.match((await res.json()).error, /目标已存在/);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).copied, [
+      { source: copyFileA, target: path.join(copyTarget, 'copy-a-V2.txt') },
+    ]);
+    // 源目录里原地复制同样只加后缀，源文件保持不动
     res = await copy({ paths: [copyFileA], destination: copySource }, { headers });
-    assert.equal(res.status, 409);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).copied, [
+      { source: copyFileA, target: path.join(copySource, 'copy-a-V1.txt') },
+    ]);
+    assert.equal(await fs.readFile(path.join(copySource, 'copy-a-V1.txt'), 'utf8'), 'copy a');
+    assert.equal(await fs.readFile(copyFileA, 'utf8'), 'copy a');
+    // 同一批里的两个同名条目也不会互相覆盖
+    const twin = path.join(copySource, 'twin');
+    await fs.mkdir(twin);
+    await fs.writeFile(path.join(twin, 'copy-a.txt'), 'twin a');
+    res = await copy({ paths: [copyFileA, path.join(twin, 'copy-a.txt')], destination: copyTarget }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).copied, [
+      { source: copyFileA, target: path.join(copyTarget, 'copy-a-V3.txt') },
+      { source: path.join(twin, 'copy-a.txt'), target: path.join(copyTarget, 'copy-a-V4.txt') },
+    ]);
+    assert.equal(await fs.readFile(path.join(copyTarget, 'copy-a-V3.txt'), 'utf8'), 'copy a');
+    assert.equal(await fs.readFile(path.join(copyTarget, 'copy-a-V4.txt'), 'utf8'), 'twin a');
 
     // 自身子目录、根目录、越界、非目录目标、重复与嵌套选择都要在动磁盘前拒绝
     res = await copy({ paths: [copyTree], destination: path.join(copyTree, 'nested') }, { headers });
@@ -504,7 +593,113 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     res = await copy({ paths: [link], destination: copyTarget }, { headers });
     assert.equal(res.status, 400);
     assert.match((await res.json()).error, /符号链接/);
-    assert.deepEqual((await fs.readdir(copyTarget)).sort(), ['copy-a.txt', 'tree']);
+    assert.deepEqual((await fs.readdir(copyTarget)).sort(), [
+      'copy-a-V1.txt', 'copy-a-V2.txt', 'copy-a-V3.txt', 'copy-a-V4.txt', 'copy-a.txt', 'tree', 'tree-V1',
+    ]);
+  });
+
+  await t.test('extract unzips into the current folder and never overwrites', async () => {
+    const extract = (body, options = {}) => fetch(`${url}api/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      body: JSON.stringify(body),
+    });
+    const archiveDir = path.join(root, 'Archives');
+    const outDir = path.join(root, 'Extract Target');
+    const archive = path.join(archiveDir, 'bundle.zip');
+    await fs.mkdir(archiveDir);
+    await fs.mkdir(outDir);
+    await fs.writeFile(archive, buildZip([
+      { name: 'bundle/', dir: true },
+      { name: 'bundle/a.txt', data: 'alpha' },
+      { name: 'bundle/nested/b.txt', data: 'beta', method: 'deflate' },
+      { name: 'bundle/empty/', dir: true },
+      { name: 'top.txt', data: 'top' },
+      { name: 'link.txt', data: '/etc/passwd', mode: 0o120777 },
+    ]));
+
+    assert.equal((await extract({ path: archive })).status, 401);
+    let res = await fetch(`${url}api/extract`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `fbk=${token}` },
+      body: JSON.stringify({ path: archive }),
+    });
+    assert.equal(res.status, 403);
+
+    // 不填目标目录时解压到压缩包所在目录；源压缩包保留，符号链接跳过并如实报告
+    res = await extract({ path: archive }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      destination: archiveDir,
+      extracted: [
+        { name: 'bundle', path: path.join(archiveDir, 'bundle') },
+        { name: 'top.txt', path: path.join(archiveDir, 'top.txt') },
+      ],
+      skipped: [{ name: 'link.txt', reason: '符号链接' }],
+    });
+    assert.equal(await fs.readFile(path.join(archiveDir, 'bundle', 'a.txt'), 'utf8'), 'alpha');
+    assert.equal(await fs.readFile(path.join(archiveDir, 'bundle', 'nested', 'b.txt'), 'utf8'), 'beta');
+    assert.equal((await fs.stat(path.join(archiveDir, 'bundle', 'empty'))).isDirectory(), true);
+    assert.equal(await fs.readFile(path.join(archiveDir, 'top.txt'), 'utf8'), 'top');
+    await assert.rejects(fs.stat(path.join(archiveDir, 'link.txt')), { code: 'ENOENT' });
+    assert.equal((await fs.stat(archive)).isFile(), true);
+
+    // 指定目标目录；同名条目自动加 -V1，已有内容原封不动
+    await fs.writeFile(path.join(outDir, 'top.txt'), 'existing');
+    res = await extract({ path: archive, destination: outDir }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).extracted, [
+      { name: 'bundle', path: path.join(outDir, 'bundle') },
+      { name: 'top-V1.txt', path: path.join(outDir, 'top-V1.txt') },
+    ]);
+    assert.equal(await fs.readFile(path.join(outDir, 'top.txt'), 'utf8'), 'existing');
+    assert.equal(await fs.readFile(path.join(outDir, 'top-V1.txt'), 'utf8'), 'top');
+    res = await extract({ path: archive, destination: outDir }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).extracted.map((item) => item.name), ['bundle-V1', 'top-V2.txt']);
+    // 暂存目录不能留在目标目录里
+    assert.deepEqual((await fs.readdir(outDir)).sort(), [
+      'bundle', 'bundle-V1', 'top-V1.txt', 'top-V2.txt', 'top.txt',
+    ]);
+
+    // 路径穿越、非 ZIP、目录源和越界目标都要在动磁盘前拒绝，且不留任何文件
+    const evil = path.join(archiveDir, 'evil.zip');
+    await fs.writeFile(evil, buildZip([{ name: '../escaped.txt', data: 'nope' }]));
+    res = await extract({ path: evil }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /非法路径/);
+    await assert.rejects(fs.stat(path.join(root, 'escaped.txt')), { code: 'ENOENT' });
+
+    const notZip = path.join(archiveDir, 'not-a-zip.zip');
+    await fs.writeFile(notZip, 'definitely not a zip');
+    res = await extract({ path: notZip }, { headers });
+    assert.equal(res.status, 400);
+
+    res = await extract({ path: archiveDir }, { headers });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /只能解压文件/);
+
+    // 会落到屏蔽名单里的条目跳过并如实报告，其余照常解压
+    const mixed = path.join(archiveDir, 'mixed.zip');
+    await fs.writeFile(mixed, buildZip([
+      { name: 'ok.txt', data: 'fine' },
+      { name: '.env', data: 'SECRET=1' },
+    ]));
+    res = await extract({ path: mixed, destination: outDir }, { headers });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      destination: outDir,
+      extracted: [{ name: 'ok.txt', path: path.join(outDir, 'ok.txt') }],
+      skipped: [{ name: '.env', reason: '目标路径不在允许范围内' }],
+    });
+    await assert.rejects(fs.stat(path.join(outDir, '.env')), { code: 'ENOENT' });
+
+    res = await extract({ path: archive, destination: path.join(tmp, 'outside') }, { headers });
+    assert.equal(res.status, 403);
+    assert.deepEqual((await fs.readdir(outDir)).sort(), [
+      'bundle', 'bundle-V1', 'ok.txt', 'top-V1.txt', 'top-V2.txt', 'top.txt',
+    ]);
   });
 
   await t.test('CLI exits cleanly when the downstream pipe closes early', async () => {

@@ -328,6 +328,17 @@
       downloadButton.setAttribute('aria-label', `下载 ${e.name}`);
       downloadButton.onclick = (ev) => ev.stopPropagation();
       actions.appendChild(downloadButton);
+      if (/\.zip$/i.test(e.name)) {
+        const extractButton = el('button', 'row-extract', '⤓ 解压');
+        extractButton.type = 'button';
+        extractButton.title = `解压 ${e.name}`;
+        extractButton.setAttribute('aria-label', `解压 ${e.name}`);
+        extractButton.onclick = (ev) => {
+          ev.stopPropagation();
+          openExtract(e);
+        };
+        actions.appendChild(extractButton);
+      }
     }
     const copyButton = el('button', 'row-copy', '⧉ 路径');
     copyButton.type = 'button';
@@ -592,7 +603,7 @@
       state.selectedEntries.clear();
       if (d.roots) state.roots = d.roots;
       if (d.home) state.home = d.home;
-      $('#hostTag').textContent = `可重命名、创建文件夹、移动、复制和删除文件 · ${state.home}`;
+      $('#hostTag').textContent = `可重命名、创建文件夹、移动、复制、删除文件和解压 ZIP · ${state.home}`;
       renderCrumbs(state.path, state.parent);
       renderList();
       updateNavigationControls();
@@ -803,7 +814,73 @@
       return;
     }
     closeCopy();
-    toast(`已复制 ${body.copied.length} 项到 ${body.destination}`);
+    const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+    const renamed = body.copied.some((item) => baseName(item.target) !== baseName(item.source));
+    toast(`已复制 ${body.copied.length} 项到 ${body.destination}${renamed ? '（同名条目已自动加后缀）' : ''}`);
+    navigate(state.path || state.home);
+  }
+
+  /* ---------- 解压 ---------- */
+  let pendingExtract = null;
+
+  function openExtract(entry) {
+    pendingExtract = entry;
+    const list = $('#extractList');
+    list.innerHTML = '';
+    const item = el('div', 'move-item');
+    item.appendChild(entryIcon(entry));
+    item.appendChild(el('span', '', entry.path));
+    list.appendChild(item);
+    // 默认解压到压缩包所在的目录
+    $('#extractInput').value = entry.path.slice(0, entry.path.lastIndexOf('/')) || '/';
+    $('#extractModal').classList.remove('hidden');
+    $('#extractInput').focus();
+    $('#extractInput').select();
+  }
+
+  function closeExtract() {
+    pendingExtract = null;
+    $('#extractModal').classList.add('hidden');
+  }
+
+  async function saveExtract() {
+    const entry = pendingExtract;
+    if (!entry) {
+      closeExtract();
+      return;
+    }
+    const destination = $('#extractInput').value.trim();
+    if (!destination) {
+      toast('目标文件夹不能为空');
+      return;
+    }
+    // 大压缩包可能要解压很久，期间禁用按钮，避免重复提交多出一份 -V1 副本
+    const save = $('#extractSave');
+    save.disabled = true;
+    save.textContent = '解压中…';
+    let res;
+    let body;
+    try {
+      res = await fetch(`${BASE}/api/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FB-Token': TOKEN },
+        body: JSON.stringify({ path: entry.path, destination }),
+      });
+      body = await res.json();
+    } catch (e) {
+      toast('解压失败：' + e.message);
+      return;
+    } finally {
+      save.disabled = false;
+      save.textContent = '确认解压';
+    }
+    if (!res.ok) {
+      toast('解压失败：' + (body.error || res.status));
+      return;
+    }
+    closeExtract();
+    const skipped = body.skipped?.length ? `，跳过 ${body.skipped.length} 项` : '';
+    toast(`已解压 ${body.extracted.length} 项到 ${body.destination}${skipped}`);
     navigate(state.path || state.home);
   }
 
@@ -1608,6 +1685,9 @@
   $('#copyClose').onclick = closeCopy;
   $('#copyCancel').onclick = closeCopy;
   $('#copySave').onclick = saveCopy;
+  $('#extractClose').onclick = closeExtract;
+  $('#extractCancel').onclick = closeExtract;
+  $('#extractSave').onclick = saveExtract;
   $('#deleteSelected').onclick = () => openDelete([...state.selectedEntries.values()]);
   $('#deleteClose').onclick = closeDelete;
   $('#deleteCancel').onclick = closeDelete;
@@ -1635,6 +1715,10 @@
     if (ev.key === 'Enter') saveCopy();
     if (ev.key === 'Escape') closeCopy();
   });
+  $('#extractInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveExtract();
+    if (ev.key === 'Escape') closeExtract();
+  });
   // 只接管 Enter：Escape 交给全局监听，避免同一个按键既关弹窗又关预览
   $('#gotoInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') saveGoto();
@@ -1653,6 +1737,7 @@
       else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
       else if (!$('#moveModal').classList.contains('hidden')) closeMove();
       else if (!$('#copyModal').classList.contains('hidden')) closeCopy();
+      else if (!$('#extractModal').classList.contains('hidden')) closeExtract();
       else if (!$('#deleteModal').classList.contains('hidden')) closeDelete();
       else if (!$('#gotoModal').classList.contains('hidden')) closeGoto();
       else closePreview();
