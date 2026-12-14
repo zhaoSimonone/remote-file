@@ -150,6 +150,14 @@ test('local read-only server and CLI', { timeout: 20000 }, async (t) => {
     assert.equal((await fetch(`${url}api/search?q=sample&p=${encodeURIComponent(tmp)}`, { headers })).status, 403);
     const search = await (await fetch(`${url}api/search?q=sample`, { headers })).json();
     assert.deepEqual(search.results.map((e) => e.path), [file]);
+    // 路径片段同样命中：目录本身和它下面的条目都算，范围外的兄弟目录不受影响
+    const byFragment = await (await fetch(`${url}api/search?q=${encodeURIComponent('documents/sample')}`, { headers })).json();
+    assert.deepEqual(byFragment.results.map((e) => e.path), [file]);
+    const underDocuments = await (await fetch(`${url}api/search?q=Documents`, { headers })).json();
+    const hitPaths = underDocuments.results.map((e) => e.path);
+    assert.ok(hitPaths.includes(dir), '目录本身应命中');
+    assert.ok(hitPaths.includes(file), '目录内的文件应命中');
+    assert.ok(!hitPaths.includes(moveFileA), '其他目录下的文件不应命中');
     const privateFile = path.join(root, '.env.local');
     await assert.rejects(cli('cat', privateFile), /HTTP 403/);
     await assert.rejects(cli('cat', path.join(root, 'missing.md')), /HTTP 404/);

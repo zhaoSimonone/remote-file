@@ -1180,7 +1180,9 @@ async function handleSearch(urlObj, res) {
       if (results.length >= MAX) return;
       const full = path.join(dir, d.name);
       if (!await visibleChild(full, d)) continue;
-      if (d.name.toLowerCase().includes(needle)) {
+      // 按完整路径匹配：路径以文件名结尾，所以文件名匹配自然包含在内，
+      // 同时输入 Desktop/AIGC 这样的路径片段也能命中该目录下的条目
+      if (full.toLowerCase().includes(needle)) {
         let isDir = d.isDirectory();
         let size = 0;
         try { const st = await withTimeout(fsp.stat(full), 5000, '读取属性'); isDir = st.isDirectory(); size = st.size; } catch (_) {}
