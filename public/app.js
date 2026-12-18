@@ -230,6 +230,8 @@
         box.appendChild(mk(seg, acc, i === arr.length - 1 ? 'current' : ''));
       });
     }
+    // 窄屏下面包屑可横向滚动，默认滚到最右，保证当前目录名可见
+    if (window.matchMedia('(max-width: 620px)').matches) box.scrollLeft = box.scrollWidth;
   }
 
   /* ---------- 主列表 ---------- */
