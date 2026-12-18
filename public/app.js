@@ -369,6 +369,16 @@
       openDelete([e]);
     };
     actions.appendChild(deleteButton);
+    /* 窄屏（≤680px）只露出「下载」和「更多」，其余操作收进底部菜单，名称才有足够宽度 */
+    const moreButton = el('button', 'row-more', '⋯');
+    moreButton.type = 'button';
+    moreButton.title = `更多操作：${e.name}`;
+    moreButton.setAttribute('aria-label', `更多操作 ${e.name}`);
+    moreButton.onclick = (ev) => {
+      ev.stopPropagation();
+      openRowActions(e);
+    };
+    actions.appendChild(moreButton);
     row.appendChild(actions);
     row.onclick = () => {
       state.selectedPath = e.path;
@@ -929,6 +939,42 @@
     closeRename();
     toast(`已重命名为：${name}`);
     navigate(state.path || state.home);
+  }
+
+  /* ---------- 窄屏「更多」操作菜单 ---------- */
+  function openRowActions(entry) {
+    $('#actionTitle').textContent = entry.name;
+    const list = $('#actionList');
+    list.innerHTML = '';
+    const add = (label, cls, run) => {
+      const button = el('button', `action-item${cls ? ' ' + cls : ''}`, label);
+      button.type = 'button';
+      button.onclick = (ev) => {
+        ev.stopPropagation();
+        closeRowActions();
+        run();
+      };
+      list.appendChild(button);
+    };
+    if (!entry.isDir) {
+      add('↓ 下载', '', () => {
+        const link = document.createElement('a');
+        link.href = entryUrl(entry, true);
+        link.download = '';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      });
+      if (/\.zip$/i.test(entry.name)) add('⤓ 解压 ZIP', '', () => openExtract(entry));
+    }
+    add('⧉ 复制路径', '', () => copyText(entry.path));
+    add('✎ 重命名', '', () => openRename(entry));
+    add('✕ 删除', 'danger', () => openDelete([entry]));
+    $('#actionModal').classList.remove('hidden');
+  }
+
+  function closeRowActions() {
+    $('#actionModal').classList.add('hidden');
   }
 
   /* ---------- 删除 ---------- */
@@ -1691,6 +1737,12 @@
   $('#extractCancel').onclick = closeExtract;
   $('#extractSave').onclick = saveExtract;
   $('#deleteSelected').onclick = () => openDelete([...state.selectedEntries.values()]);
+  $('#actionClose').onclick = closeRowActions;
+  $('#actionCancel').onclick = closeRowActions;
+  // 点菜单外的遮罩也关闭（底部菜单的常规手势）
+  $('#actionModal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeRowActions();
+  });
   $('#deleteClose').onclick = closeDelete;
   $('#deleteCancel').onclick = closeDelete;
   $('#deleteSave').onclick = saveDelete;
@@ -1735,6 +1787,7 @@
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       if (!$('#settings').classList.contains('hidden')) closeSettings();
+      else if (!$('#actionModal').classList.contains('hidden')) closeRowActions();
       else if (!$('#renameModal').classList.contains('hidden')) closeRename();
       else if (!$('#folderModal').classList.contains('hidden')) closeFolder();
       else if (!$('#moveModal').classList.contains('hidden')) closeMove();
