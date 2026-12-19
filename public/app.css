@@ -331,7 +331,10 @@ button { cursor: pointer; }
 /* Finder-like compact list */
 .row {
   display: grid;
-  grid-template-columns: 24px 22px minmax(180px, 1fr) 166px 86px 112px minmax(250px, auto);
+  /* 操作列必须定宽：每行按钮数不同（文件夹 3 个、文件 4 个、ZIP 5 个），
+     用 auto 时每行按自己的内容算宽度，名称/日期/大小列就会彼此错位 */
+  --actions-w: 310px;
+  grid-template-columns: 24px 22px minmax(180px, 1fr) 166px 86px 112px var(--actions-w);
   gap: 10px;
   align-items: center;
   min-height: 36px;
@@ -972,7 +975,7 @@ button { cursor: pointer; }
   .crumb-actions {
     flex: 1 1 100%;
     flex-wrap: nowrap;
-    gap: 3px;
+    gap: 2px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -980,38 +983,6 @@ button { cursor: pointer; }
   }
   .crumb-actions::-webkit-scrollbar { display: none; }
   .crumb-actions > * { flex: 0 0 auto; }
-  .crumb-actions .icon-button,
-  .crumb-actions .text-button {
-    width: 36px;
-    min-height: 38px;
-  }
-  /* 窄屏操作栏改为图标按钮（aria-label 已标注含义），九个按钮一行放下 */
-  .crumb-actions .text-button {
-    padding: 0;
-    font-size: 0;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 18px 18px;
-  }
-  #gotoOpen {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 15.5 15.5 4.5'/%3E%3Cpath d='M8.5 4.5h7v7'/%3E%3C/svg%3E");
-  }
-  #newFolder {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6.2A1.8 1.8 0 0 1 4.8 4.4h3.4l1.6 1.8h5.4A1.8 1.8 0 0 1 17 8v7.2a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 15.2z'/%3E%3Cpath d='M10 9.2v4.2M7.9 11.3h4.2'/%3E%3C/svg%3E");
-  }
-  #moveSelected {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 10h9.5'/%3E%3Cpath d='M9.6 6.2 13.4 10l-3.8 3.8'/%3E%3Cpath d='M16.5 4.2v11.6'/%3E%3C/svg%3E");
-  }
-  #copySelected {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7.2' y='7.2' width='8.8' height='8.8' rx='1.6'/%3E%3Cpath d='M12.8 7.2V5.6A1.6 1.6 0 0 0 11.2 4H5.6A1.6 1.6 0 0 0 4 5.6v5.6A1.6 1.6 0 0 0 5.6 12.8h1.6'/%3E%3C/svg%3E");
-  }
-  #deleteSelected {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23c46d68' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 5.6h11.6M7.8 5.6V4.2a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1v1.4M5.6 5.6l.7 9.4a1.2 1.2 0 0 0 1.2 1.1h5a1.2 1.2 0 0 0 1.2-1.1l.7-9.4M8.4 8.6v4.6M11.6 8.6v4.6'/%3E%3C/svg%3E");
-  }
-  #copyPath {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.3 11.7a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1 1'/%3E%3Cpath d='M11.7 8.3a3 3 0 0 0-4.24 0l-2 2a3 3 0 0 0 4.24 4.24l1-1'/%3E%3C/svg%3E");
-  }
-  #deleteSelected:not(:disabled) { background-color: #fdf1f0; border-color: #e6b3b0; }
 
   .status { flex-wrap: wrap; min-height: 30px; padding: 5px 10px; }
   .status-hint { display: none; }
@@ -1047,7 +1018,7 @@ button { cursor: pointer; }
     color: var(--muted);
   }
   .row-download { border-color: #e0c45a; background-color: var(--accent-soft); color: var(--accent-ink); }
-  .row { min-height: 44px; }
+  .row { min-height: 44px; --actions-w: 320px; }
   .row-select { width: 18px; height: 18px; }
   .row-actions { gap: 6px; }
   .row-download, .row-copy, .row-rename, .row-delete, .row-extract { height: 32px; }
@@ -1063,18 +1034,69 @@ button { cursor: pointer; }
   .field input, .searchbox input, .linkrow input { font-size: 16px; }
 }
 
-/* 列表列按主区宽度逐级收窄，优先级：名称 > 操作 > 修改日期 > 大小 > 种类 */
-@container main (max-width: 940px) {
-  .row { grid-template-columns: 24px 22px minmax(150px, 1fr) 150px 80px 310px; gap: 8px; }
+/* 列表列按主区宽度逐级收窄，优先级：名称 > 操作 > 修改日期 > 大小 > 种类。
+   每个断点都是"上一级布局刚好放不下"的宽度：上一级的最小总宽（含间距与内边距）
+   分别是 1014 / 830 / 720px，低于它就必须切到下一级，否则行会比主区宽、按钮被裁掉 */
+@container main (max-width: 1020px) {
+  .row { grid-template-columns: 24px 22px minmax(150px, 1fr) 150px 80px var(--actions-w); gap: 8px; }
   .row .file-type { display: none; }
 }
-@container main (max-width: 780px) {
-  .row { grid-template-columns: 24px 22px minmax(130px, 1fr) 148px 310px; gap: 8px; }
+@container main (max-width: 830px) {
+  .row { grid-template-columns: 24px 22px minmax(130px, 1fr) 148px var(--actions-w); gap: 8px; }
   .row .size { display: none; }
 }
 
+/* 主区变窄（手机，或桌面打开预览面板）时：面包屑与操作栏各占一行，操作栏改成图标按钮
+   （aria-label 已标注含义），九个按钮一行放得下。挤在一行会把后几个按钮压到预览面板
+   下面，或者把文字按钮压成两行 */
+@container main (max-width: 700px) {
+  .crumbrow { flex-wrap: wrap; align-items: stretch; gap: 6px; }
+  .crumbs, .crumb-actions {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .crumbs::-webkit-scrollbar, .crumb-actions::-webkit-scrollbar { display: none; }
+  .crumb-actions { flex-wrap: nowrap; gap: 2px; }
+  .crumb-actions > * { flex: 0 0 auto; }
+  .crumb-actions .icon-button,
+  .crumb-actions .text-button {
+    width: 35px;
+    min-height: 38px;
+  }
+  .crumb-actions .text-button {
+    padding: 0;
+    font-size: 0;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 18px 18px;
+  }
+  #gotoOpen {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 15.5 15.5 4.5'/%3E%3Cpath d='M8.5 4.5h7v7'/%3E%3C/svg%3E");
+  }
+  #newFolder {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6.2A1.8 1.8 0 0 1 4.8 4.4h3.4l1.6 1.8h5.4A1.8 1.8 0 0 1 17 8v7.2a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 15.2z'/%3E%3Cpath d='M10 9.2v4.2M7.9 11.3h4.2'/%3E%3C/svg%3E");
+  }
+  #moveSelected {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 10h9.5'/%3E%3Cpath d='M9.6 6.2 13.4 10l-3.8 3.8'/%3E%3Cpath d='M16.5 4.2v11.6'/%3E%3C/svg%3E");
+  }
+  #copySelected {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7.2' y='7.2' width='8.8' height='8.8' rx='1.6'/%3E%3Cpath d='M12.8 7.2V5.6A1.6 1.6 0 0 0 11.2 4H5.6A1.6 1.6 0 0 0 4 5.6v5.6A1.6 1.6 0 0 0 5.6 12.8h1.6'/%3E%3C/svg%3E");
+  }
+  #deleteSelected {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23c46d68' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.2 5.6h11.6M7.8 5.6V4.2a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1v1.4M5.6 5.6l.7 9.4a1.2 1.2 0 0 0 1.2 1.1h5a1.2 1.2 0 0 0 1.2-1.1l.7-9.4M8.4 8.6v4.6M11.6 8.6v4.6'/%3E%3C/svg%3E");
+  }
+  #copyPath {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2377786f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.3 11.7a3 3 0 0 0 4.24 0l2-2a3 3 0 0 0-4.24-4.24l-1 1'/%3E%3Cpath d='M11.7 8.3a3 3 0 0 0-4.24 0l-2 2a3 3 0 0 0 4.24 4.24l1-1'/%3E%3C/svg%3E");
+  }
+  #deleteSelected:not(:disabled) { background-color: #fdf1f0; border-color: #e6b3b0; }
+  .status-hint { display: none; }
+}
+
 /* 手机/窄屏：紧凑单行条目 —— 名称与时间上下堆叠，右侧只留「下载」和「更多」 */
-@container main (max-width: 680px) {
+@container main (max-width: 720px) {
   .row {
     grid-template-columns: 22px 22px minmax(0, 1fr) auto;
     grid-template-areas:

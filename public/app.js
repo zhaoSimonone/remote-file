@@ -286,7 +286,7 @@
     head.appendChild(el('div', 'head-label time', '修改日期'));
     head.appendChild(el('div', 'head-label size align-right', '大小'));
     head.appendChild(el('div', 'head-label file-type', '种类'));
-    head.appendChild(el('div', 'head-label', '操作'));
+    head.appendChild(el('div', 'head-label align-right', '操作'));
     return head;
   }
 
